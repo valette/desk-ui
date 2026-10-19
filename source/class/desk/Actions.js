@@ -35,6 +35,7 @@ qx.Class.define("desk.Actions",
 
 		const dw = deskWeb.Actions;
 		dw.on('action started', this.__onActionStarted, this);
+		dw.on('action finished', this.__onActionEnd, this);
 		dw.on('disconnect', this.__onDisconnect, this);
 
 		if ( typeof desk_startup_script !== "string" ) {
@@ -48,6 +49,7 @@ qx.Class.define("desk.Actions",
 				deskWeb.Actions.execute( { manage : 'list'} ).then( res => {
 					const actions = res.ongoingActions;
 					for ( let handle of Object.keys(actions) ) {
+						if ( this.__runningActions[ handle ] ) continue;
 						this.__addActionToList( actions[ handle ] );
 						this.__runningActions[ handle ] = actions[ handle ];
 					}
