@@ -1,6 +1,8 @@
 /**
  * Singleton class which stores all available actions, handles launching
- * and display actions in progress
+ * and display actions in progress.
+ * The RPC/protocol layer is delegated to the desk-web Actions singleton;
+ * this class keeps the desk-ui specific UI (actions window, history, statification).
  * @asset(desk/desk.png)
  * @asset(qx/icon/${qx.icontheme}/16/categories/system.png)
  * @asset(qx/icon/${qx.icontheme}/16/actions/dialog-close.png)
@@ -12,6 +14,8 @@
  * @lint ignoreDeprecated (alert)
  * @require(desk.Random)
  */
+const deskWeb = require('desk-web');
+
 qx.Class.define("desk.Actions",
 {
 	extend : qx.core.Object,
@@ -29,50 +33,49 @@ qx.Class.define("desk.Actions",
 		desk.FileSystem.getInstance();
 		desk.URLParameters.getInstance();
 
+		const dw = deskWeb.Actions;
+		dw.on('action started', this.__onActionStarted, this);
+		dw.on('disconnect', this.__onDisconnect, this);
+
 		if ( typeof desk_startup_script !== "string" ) {
-			if ( qx.bom.Cookie.get("homeURL" ) ) {
-				// support for node.js
-				this.__initNode();
-			} else try {
-				// support for electron.js / nw.js
-				this.__initElectronNW();
-			} catch (e) {
-				console.log(e);
-			}
-		}
+			this.__createDisconnectContainer();
+			deskWeb.Actions.connect().then( () => {
 
-		if (!this.__engine) {
+				deskWeb.Actions.getSocket().on("actions updated", this.__setSettings, this);
+				this.__setSettings( deskWeb.Actions.getSettings() );
 
+				// add already running actions
+				deskWeb.Actions.execute( { manage : 'list'} ).then( res => {
+					const actions = res.ongoingActions;
+					for ( let handle of Object.keys(actions) ) {
+						this.__addActionToList( actions[ handle ] );
+						this.__runningActions[ handle ] = actions[ handle ];
+					}
+				} );
+
+			} );
+		} else {
+			// static / recorded mode
+			deskWeb.Actions.connect();
 			desk.FileSystem.readFile( this.__savedActionFile,
 
 				( err, result ) => {
 
 					if (err) {
-
 						console.warn("Error while reading actions cache");
 						console.warn( err );
-
 					}
 
 					try {
-
 						result = JSON.parse(result);
 						this.__recordedActions = result.actions;
 						this.__loadSettings();
-
 					} catch ( e ) {
-
 						console.log("Error while reading actions cache");
 						this.fireEvent('changeReady');
-
 					}
 
 			} );
-
-		} else {
-
-			this.__socket.on("actions updated", this.__setSettings.bind(this));
-
 		}
 
 		this.__createActionsWindow();
@@ -82,7 +85,6 @@ qx.Class.define("desk.Actions",
 	},
 
 	statics : {
-		__serverRandomValue : null,
 
 		/**
 		* Calls callback when the actions list is constructed
@@ -112,7 +114,7 @@ qx.Class.define("desk.Actions",
 		/**
 		* executes an action
 		* @param params {Object} object containing action parameters
-		* @param options {Object} options for the action (force_update, logHandler)
+		* @param options {Object} options for the action (force_update, listener)
 		* @param callback {Function} callback for when the action has been performed
 		* @param context {Object} optional context for the callback
 		* @return {String} action handle for managemenent (kill etc...)
@@ -136,35 +138,25 @@ qx.Class.define("desk.Actions",
 				POST : params
 			};
 
-			if (options.listener) {
-				params.stream = true;
-				parameters.listener = function (message) {
-					if (params.handle === message.handle) {
-						try {
-							options.listener(message);
-						} catch ( e ) { console.warn( e ); }
-					}
-				};
-				if ( actions.__socket )
-					actions.__socket.on("actionEvent", parameters.listener);
-			}
+			if (options.listener) parameters.listener = options.listener;
 
 			actions.__runningActions[params.handle] = parameters;
 
-			if (actions.__recordedActions && !actions.__engine) {
-				var response = actions.__recordedActions[actions.__getActionSHA(params)];
-				if (response) {
-					const res = { ...response, handle : params.handle };
-					setTimeout(function () {
-						actions.__onActionEnd(res);
-					}, 1);
-				} else {
-					console.warn("Error : action not found");
-					console.log(params);
-				}
-			} else {
-				actions.__execute(params);
-			}
+			const run = deskWeb.Actions.execute(params, {
+				listener : options.listener ? message => {
+					try {
+						options.listener(message);
+					} catch ( e ) { console.warn( e ); }
+				} : undefined
+			});
+			// static/recorded mode does not emit 'action finished', so also
+			// drive __onActionEnd from the promise (double call is a no-op).
+			run.then(
+				res => actions.__onActionEnd(res),
+				err => actions.__onActionEnd(err.response || {
+					handle : params.handle, error : err, killed : err.killed, status : err.status
+				}));
+			run.catch( () => {} );
 
 			return params.handle;
 		},
@@ -193,16 +185,16 @@ qx.Class.define("desk.Actions",
 		* @return {Object} action parameters as a JSON object
 		*/
 		getAction : function (name) {
-			return desk.Actions.getInstance().getAction(name);
+			return deskWeb.Actions.getAction(name);
 		},
 
 		/**
 		* Returns the engine on top of which desk-ui is running.
-		* Possible values are : node, electron, nw
+		* Possible values are : node, static
 		* @return {String} engine
 		*/
 		getEngine : function () {
-			return desk.Actions.getInstance().__engine;
+			return deskWeb.Actions.getEngine();
 		},
 
 		statifyCode : "ui/compiled/dist"
@@ -229,7 +221,6 @@ qx.Class.define("desk.Actions",
 	},
 
 	members : {
-		__socket : null,
 		__runningActions : {},
 		__settings : { not_initialised : true, actions : [] },
 		__ongoingActions : null,
@@ -244,30 +235,322 @@ qx.Class.define("desk.Actions",
 		__savedActionFile : 'cache/responses.json',
 		__firstReadFile : null,
 		__settingsButton : null,
-		__engine : false,
 
 		/**
 		* sets emit log on/off
 		* @param value {Boolean} value
 		*/
 		__setEmitLog : function (value) {
-			this.__socket.emit('setEmitLog', value);
+			deskWeb.Actions.getSocket()?.emit('setEmitLog', value);
 		},
 
 		/**
-		* executes an action
-		* @param params {Object} action to execute
-		*/
-		__execute : function ( params ) {
-			this.__socket.emit('action', params);
-		},
-
-		/**
-		* returns the web socket
+		* Returns the web socket
 		* @return {Object} the socket
 		*/
 		getSocket : function () {
-			return this.__socket;
+			return deskWeb.Actions.getSocket();
+		},
+
+		/**
+		* Called when an action starts on the server
+		* @param POST {Object} the action POST
+		*/
+		__onActionStarted : function ( POST ) {
+
+			const params = this.__runningActions[POST.handle] =
+				this.__runningActions[POST.handle] || { POST : POST };
+			this.__addActionToList( params );
+
+		},
+
+		/**
+		* Called when the connection to the server is lost
+		*/
+		__onDisconnect : async function() {
+
+			this.__disconnectContainer.setVisibility( "visible" );
+			console.warn( 'disconnected from server' );
+			await new Promise( res => deskWeb.Actions.once( 'connect', res ) );
+			console.warn( 'connected' );
+			this.__disconnectContainer.setVisibility( "excluded" );
+			const res = await deskWeb.Actions.execute( { manage : 'list'} );
+			const actions = res.ongoingActions;
+
+			for ( let item of this.__ongoingActions.getChildren().slice() ) {
+
+				const params = item.getUserData( 'params' );
+				const action = actions[ params.POST.handle ];
+
+				if ( !action ) {
+
+					this.__onActionEnd( {
+						handle : params.POST.handle,
+						error : new Error( "Action disconnected or lost on server" )
+					} );
+
+				}
+
+			}
+
+		},
+
+		/**
+		* Creates the action menu
+		*/
+		__createActionsMenu : function () {
+
+			const menu = new qx.ui.menu.Menu();
+
+			// add server load item
+			var loadWidget = new qx.ui.menu.Button("CPU Load");
+			menu.add(loadWidget);
+			loadWidget.set({blockToolTip : false,
+				toolTipText : "server CPU Load",
+				appearance : "label"
+			});
+
+			menu.addSeparator();
+			var filesMenu = new qx.ui.menu.Menu();
+			var filesButton = new qx.ui.menu.Button("Files", null, null, filesMenu);
+			menu.add(filesButton);
+
+
+			for ( let dir of Object.keys(this.__settings.dataDirs).sort() ) {
+
+				const settings = this.__settings.dataDirs[ dir ];
+				if ( ( settings.listed != undefined ) && !settings.listed )
+					continue;
+
+				const button = new qx.ui.menu.Button(dir);
+				button.addListener("execute", function () {
+					new desk.FileBrowser2(dir, {standalone : true});
+				});
+				filesMenu.add(button);
+			}
+
+			const terminalButton = new qx.ui.menu.Button("Terminal");
+			terminalButton.setBlockToolTip(false);
+			terminalButton.setToolTipText("Open a new terminal window");
+			terminalButton.addListener( 'execute', function () {
+				new desk.Xterm.Terminal( {standalone : true} );
+			});
+			menu.add(terminalButton);
+
+			const showActionsButton = new qx.ui.menu.Button("Actions");
+			menu.add(showActionsButton);
+			showActionsButton.addListener( "execute", () => {
+
+				this.__actionsWindow.open();
+				this.__actionsWindow.center();
+
+			} );
+
+			menu.add(this.__getPasswordButton());
+			menu.add(this.__getServerLogButton());
+			this.__addSaveActionButtons(menu);
+
+			var devMenu = new qx.ui.menu.Menu();
+			menu.add(new qx.ui.menu.Button("dev", null, null, devMenu));
+
+			var links = {
+				'THREE.js API' : 'https://threejs.org/docs/',
+				'desk-ui API' : window.location.href + "/apiviewer",
+				'desk-ui debug mode' : desk.FileSystem.getFileURL('ui/compiled/source'),
+				'desk-ui changelog' : 'https://github.com/valette/desk-ui/commits/master',
+				'Qooxdoo demo browser' : 'http://qooxdoo.org/qxl.demobrowser/',
+				'Qooxdoo Widget browser' : 'https://qooxdoo.org/qxl.widgetbrowser/',
+				'Qooxdoo Interactive playground' : 'https://qooxdoo.org/qxl.playground/'
+			};
+
+			Object.keys( links ).forEach( function (key) {
+				var button = new qx.ui.menu.Button(key);
+				button.addListener( 'execute', function () {
+					var win = window.open(links[ key ], '_blank' );
+					win.focus();
+				});
+				devMenu.add(button);
+			});
+
+			['make', 'qooxdoo'].forEach(function (action) {
+				var button = new qx.ui.menu.Button(action);
+				button.addListener('execute', function () {
+					desk.FileSystem.executeScript('dev/' + action + '.js');
+				});
+				devMenu.add(button);
+			});
+
+			var button = this.__settingsButton = new qx.ui.form.MenuButton(null, "icon/16/categories/system.png", menu);
+			button.setToolTipText("Files/Configuration");
+
+			if ( !deskWeb.Actions.getEngine() ) return;
+
+			setInterval( async ( ) => {
+
+				const res = await deskWeb.Actions.execute( {
+
+					action : 'cpuLoad',
+					stdout  : true,
+					silent : true
+
+				} );
+
+				const loadavg = JSON.parse( res.stdout )[ 0 ];
+				const load = Math.max( 0, Math.min( 100, Math.round( 100 * loadavg ) ) );
+				const color = Math.floor( 2.55 * ( 100 - load ));
+				loadWidget.setBackgroundColor( 'rgb(255,'  + color + ', ' + color + ')');
+				loadWidget.setLabel( "CPU Load  : " + load + "%" );
+
+			}, 60000);
+
+			qx.core.Init.getApplication().getRoot().add(button, {top : 0, right : 0});
+		},
+
+		/**
+		* Creates the actions record/save buttons
+		* @param actionsMenu {qx.ui.menu.Menu} input menu
+		*/
+		__addSaveActionButtons : function (actionsMenu) {
+
+			const menu = new qx.ui.menu.Menu();
+			actionsMenu.add(new qx.ui.menu.Button("Statifier", null, null, menu));
+			let recordedFiles;
+			let oldGetFileURL;
+			const crypto = require( "crypto" );
+
+			const getFileURL = file => {
+
+				this.debug("read : " + file);
+				this.__firstReadFile = this.__firstReadFile || file;
+				recordedFiles.add( file );
+				return oldGetFileURL( file );
+
+			};
+
+			const start = new qx.ui.menu.Button('Start recording');
+			start.setBlockToolTip(false);
+			start.setToolTipText("To save recorded actions");
+
+			start.addListener('execute', async () => {
+
+				this.__recordedActions = {};
+				recordedFiles = new Set();
+				this.__firstReadFile = null;
+				oldGetFileURL = desk.FileSystem.getFileURL;
+				desk.FileSystem.getFileURL = getFileURL;
+				start.setVisibility("excluded");
+				stop.setVisibility("visible");
+
+				// hack to include init scripts
+				const initDir = 'code/init';
+				const exists = await desk.FileSystem.existsAsync( initDir );
+				if ( exists ) desk.FileSystem.readDir(initDir, function () {});
+
+			} );
+
+			menu.add(start);
+
+			const stop = new qx.ui.menu.Button('Stop recording').set({
+
+				blockToolTip : false, toolTipText : "To stop recording and save actions",
+				visibility : "excluded"
+
+			});
+
+			stop.addListener('execute', async () => {
+
+				this.__settings.init.forEach( desk.FileSystem.getFileURL );
+				desk.FileSystem.getFileURL = oldGetFileURL;
+
+				const records = this.__toStatify = {
+					actions : this.__recordedActions,
+					files : Array.from( recordedFiles )
+				};
+
+				this.__recordedActions = null;
+
+				alert(Object.keys(records.actions).length + " actions recorded\n"
+					+ records.files.length + " files recorded");
+				start.setVisibility("visible");
+				stop.setVisibility("excluded");
+
+			} );
+
+			menu.add(stop);
+
+			const statify = new qx.ui.menu.Button('Statify');
+			statify.addListener('execute', this.__statify, this);
+			menu.add( statify );
+
+		},
+
+		/**
+		* Creates the password change button
+		* @return {qx.ui.menu.Button} the button
+		*/
+		__getPasswordButton : function () {
+			var button = new qx.ui.menu.Button('Change password');
+			button.setBlockToolTip(false);
+			button.setToolTipText("To change your password");
+			button.addListener('execute', function () {
+				var win = new qx.ui.window.Window();
+				win.setLayout(new qx.ui.layout.VBox());
+				var pass = new qx.ui.form.PasswordField();
+				win.add( new qx.ui.basic.Label( "Enter new password:" ) );
+				win.add(pass, {flex : 1});
+				pass.addListenerOnce( 'appear', pass.focus, pass );
+				win.add( new qx.ui.basic.Label( "Retype password:" ) );
+				var pass2 = new qx.ui.form.PasswordField();
+				win.add(pass2, {flex : 1});
+				var button = new qx.ui.form.Button( "Save password" );
+				button.addListener( 'execute', function () {
+					if ( pass.getValue().length && ( pass.getValue() === pass2.getValue() ) ){
+						deskWeb.Actions.getSocket()?.emit( 'password', pass.getValue() );
+						win.close();
+					} else {
+						alert( 'Password not typed correctly twice! Please retry' );
+					}
+				}, this );
+				win.add( button, { flex : 1 });
+				win.open();
+				win.center();
+				win.addListener( 'close', function () {
+					button.destroy();
+					pass.destroy();
+					pass2.destroy();
+					win.destroy();
+				});
+			}, this);
+			return button;
+		},
+
+		/**
+		* Creates the server log button
+		* @return {qx.ui.menu.Button} the button
+		*/
+		__getServerLogButton : function () {
+			var button = new qx.ui.menu.Button('Server log');
+			button.setBlockToolTip(false);
+			button.setToolTipText("To display server logs");
+			button.addListener('execute', function () {
+				function displayLog(data) {
+					if ( typeof data === "object" ) data = JSON.stringify( data, null, "  " );
+					log.log( data + '\n', 'yellow');
+				}
+				var win = new qx.ui.window.Window('Server log').set(
+					{width : 600, height : 500, layout : new qx.ui.layout.HBox()});
+				var log = new desk.Xterm.Logger().set({backgroundColor : 'black'});
+				win.add(log, {flex : 1});
+				this.__setEmitLog(true);
+				deskWeb.Actions.on("log", displayLog);
+				win.addListener('close', function () {
+					deskWeb.Actions.off('log', displayLog);
+					this.__setEmitLog(false);
+				}, this);
+				win.open();
+				win.center();
+			}, this);
+			return button;
 		},
 
 		__createActionsWindow : function () {
@@ -345,7 +628,7 @@ qx.Class.define("desk.Actions",
 				const item = getAction();
 				if  (!item ) return;
 				const handle = item.getUserData("params").POST.handle;
-				const res = await desk.Actions.executeAsync( { manage : 'list'} );
+				const res = await deskWeb.Actions.execute( { manage : 'list'} );
 
 				for ( let handle2 of Object.keys( res.ongoingActions ) ) {
 					if ( handle !== handle2 ) continue;
@@ -504,352 +787,6 @@ qx.Class.define("desk.Actions",
 
 		},
 
-		__initNode : function () {
-
-			this.__createDisconnectContainer();
-			this.__socket = require('socket.io-client')({path : desk.FileSystem.getBaseURL() + 'socket.io'});
-			this.__engine = "node";
-			this.__socket.on("action started", POST => {
-
-				const params = this.__runningActions[POST.handle] =
-					this.__runningActions[POST.handle] || { POST : POST };
-				this.__addActionToList( params );
-
-			} );
-
-			this.__socket.on("action finished", this.__onActionEnd.bind(this));
-			this.__socket.on("disconnect", this.__onDisconnect.bind( this ) );
-			console.log("powered by node.js");
-			this.__socket.once( "connect", async () => {
-
-				// add already running actions
-				const res = await desk.Actions.executeAsync( { manage : 'list'} );
-				const actions = res.ongoingActions;
-				for ( let handle of Object.keys(actions) ) {
-					this.__addActionToList( actions[ handle ] );
-					this.__runningActions[ handle ] = actions[ handle ];
-				}
-
-			} );
-
-		},
-
-		__initElectronNW : function () {
-
-			this.__socket = require('desk-base');
-			this.__setEmitLog = this.__socket.setEmitLog;
-			this.__socket.setLogToConsole(false);
-			this.__engine = "electron/nw";
-			this.__execute = function (params) {
-				this.__socket.execute(params, this.__onActionEnd.bind(this));
-			};
-			this.__loadSettings = function () {
-				setTimeout(function() {
-					this.__setSettings(this.__socket.getSettings());
-				}.bind(this), 10);
-			};
-			if (typeof window.nw === 'undefined') {
-				this.__engine = "electron";
-				console.log("powered by electron.js");
-				const el = "electron";
-				var ipcRenderer = require(el).ipcRenderer;
-				window.prompt = function(title, val) {
-					return ipcRenderer.sendSync('prompt', {title : title, val : val});
-				};
-			} else {
-				console.log("powered by nw.js");
-				this.__engine = "nw";
-			}
-			this.__loadSettings();
-		},
-
-		__onDisconnect : async function() {
-
-			this.__disconnectContainer.setVisibility( "visible" );
-			console.warn( 'disconnected from server' );
-			await new Promise( res => this.__socket.once( 'connect', res ) );
-			console.warn( 'connected' );
-			this.__disconnectContainer.setVisibility( "excluded" );
-			const res = await desk.Actions.executeAsync( { manage : 'list'} );
-			const actions = res.ongoingActions;
-
-			for ( let item of this.__ongoingActions.getChildren().slice() ) {
-
-				const params = item.getUserData( 'params' );
-				const action = actions[ params.POST.handle ];
-
-				if ( !action ) {
-
-					this.__onActionEnd( {
-						handle : params.POST.handle,
-						error : new Error( "Action disconnected or lost on server" )
-					} );
-
-				}
-
-			}
-
-		},
-
-		/**
-		* Creates the action menu
-		*/
-		__createActionsMenu : function () {
-
-			const menu = new qx.ui.menu.Menu();
-
-			// add server load item
-			var loadWidget = new qx.ui.menu.Button("CPU Load");
-			menu.add(loadWidget);
-			loadWidget.set({blockToolTip : false,
-				toolTipText : "server CPU Load",
-				appearance : "label"
-			});
-
-			menu.addSeparator();
-			var filesMenu = new qx.ui.menu.Menu();
-			var filesButton = new qx.ui.menu.Button("Files", null, null, filesMenu);
-			menu.add(filesButton);
-
-
-			for ( let dir of Object.keys(this.__settings.dataDirs).sort() ) {
-
-				const settings = this.__settings.dataDirs[ dir ];
-				if ( ( settings.listed != undefined ) && !settings.listed )
-					continue;
-
-				const button = new qx.ui.menu.Button(dir);
-				button.addListener("execute", function () {
-					new desk.FileBrowser2(dir, {standalone : true});
-				});
-				filesMenu.add(button);
-			}
-
-			const terminalButton = new qx.ui.menu.Button("Terminal");
-			terminalButton.setBlockToolTip(false);
-			terminalButton.setToolTipText("Open a new terminal window");
-			terminalButton.addListener( 'execute', function () {
-				new desk.Xterm.Terminal( {standalone : true} );
-			});
-			menu.add(terminalButton);
-
-			const showActionsButton = new qx.ui.menu.Button("Actions");
-			menu.add(showActionsButton);
-			showActionsButton.addListener( "execute", () => {
-
-				this.__actionsWindow.open();
-				this.__actionsWindow.center();
-
-			} );
-
-			menu.add(this.__getPasswordButton());
-			menu.add(this.__getServerLogButton());
-			this.__addSaveActionButtons(menu);
-
-			var devMenu = new qx.ui.menu.Menu();
-			menu.add(new qx.ui.menu.Button("dev", null, null, devMenu));
-
-			var links = {
-				'THREE.js API' : 'https://threejs.org/docs/',
-				'desk-ui API' : window.location.href + "/apiviewer",
-				'desk-ui debug mode' : desk.FileSystem.getFileURL('ui/compiled/source'),
-				'desk-ui changelog' : 'https://github.com/valette/desk-ui/commits/master',
-				'Qooxdoo demo browser' : 'http://qooxdoo.org/qxl.demobrowser/',
-				'Qooxdoo Widget browser' : 'https://qooxdoo.org/qxl.widgetbrowser/',
-				'Qooxdoo Interactive playground' : 'https://qooxdoo.org/qxl.playground/'
-			};
-
-			Object.keys( links ).forEach( function (key) {
-				var button = new qx.ui.menu.Button(key);
-				button.addListener( 'execute', function () {
-					var win = window.open(links[ key ], '_blank' );
-					win.focus();
-				});
-				devMenu.add(button);
-			});
-
-			['make', 'qooxdoo'].forEach(function (action) {
-				var button = new qx.ui.menu.Button(action);
-				button.addListener('execute', function () {
-					desk.FileSystem.executeScript('dev/' + action + '.js');
-				});
-				devMenu.add(button);
-			});
-
-			var button = this.__settingsButton = new qx.ui.form.MenuButton(null, "icon/16/categories/system.png", menu);
-			button.setToolTipText("Files/Configuration");
-
-			if ( !this.__engine ) return;
-
-			setInterval( async ( ) => {
-
-				const res = await desk.Actions.executeAsync( {
-
-					action : 'cpuLoad',
-					stdout  : true,
-					silent : true
-
-				} );
-
-				const loadavg = JSON.parse( res.stdout )[ 0 ];
-				const load = Math.max( 0, Math.min( 100, Math.round( 100 * loadavg ) ) );
-				const color = Math.floor( 2.55 * ( 100 - load ));
-				loadWidget.setBackgroundColor( 'rgb(255,'  + color + ', ' + color + ')');
-				loadWidget.setLabel( "CPU Load  : " + load + "%" );
-
-			}, 60000);
-
-			qx.core.Init.getApplication().getRoot().add(button, {top : 0, right : 0});
-		},
-
-		/**
-		* Creates the actions record/save buttons
-		* @param actionsMenu {qx.ui.menu.Menu} input menu
-		*/
-		__addSaveActionButtons : function (actionsMenu) {
-
-			const menu = new qx.ui.menu.Menu();
-			actionsMenu.add(new qx.ui.menu.Button("Statifier", null, null, menu));
-			let recordedFiles;
-			let oldGetFileURL;
-			const crypto = require( "crypto" );
-
-			const getFileURL = file => {
-
-				this.debug("read : " + file);
-				this.__firstReadFile = this.__firstReadFile || file;
-				recordedFiles.add( file );
-				return oldGetFileURL( file );
-
-			};
-
-			const start = new qx.ui.menu.Button('Start recording');
-			start.setBlockToolTip(false);
-			start.setToolTipText("To save recorded actions");
-
-			start.addListener('execute', async () => {
-
-				this.__recordedActions = {};
-				recordedFiles = new Set();
-				this.__firstReadFile = null;
-				oldGetFileURL = desk.FileSystem.getFileURL;
-				desk.FileSystem.getFileURL = getFileURL;
-				start.setVisibility("excluded");
-				stop.setVisibility("visible");
-
-				// hack to include init scripts
-				const initDir = 'code/init';
-				const exists = await desk.FileSystem.existsAsync( initDir );
-				if ( exists ) desk.FileSystem.readDir(initDir, function () {});
-
-			} );
-
-			menu.add(start);
-
-			const stop = new qx.ui.menu.Button('Stop recording').set({
-
-				blockToolTip : false, toolTipText : "To stop recording and save actions",
-				visibility : "excluded"
-
-			});
-
-			stop.addListener('execute', async () => {
-
-				this.__settings.init.forEach( desk.FileSystem.getFileURL );
-				desk.FileSystem.getFileURL = oldGetFileURL;
-
-				const records = this.__toStatify = {
-					actions : this.__recordedActions,
-					files : Array.from( recordedFiles )
-				};
-
-				this.__recordedActions = null;
-
-				alert(Object.keys(records.actions).length + " actions recorded\n"
-					+ records.files.length + " files recorded");
-				start.setVisibility("visible");
-				stop.setVisibility("excluded");
-
-			} );
-
-			menu.add(stop);
-
-			const statify = new qx.ui.menu.Button('Statify');
-			statify.addListener('execute', this.__statify, this);
-			menu.add( statify );
-
-		},
-
-		/**
-		* Creates the password change button
-		* @return {qx.ui.menu.Button} the button
-		*/
-		__getPasswordButton : function () {
-			var button = new qx.ui.menu.Button('Change password');
-			button.setBlockToolTip(false);
-			button.setToolTipText("To change your password");
-			button.addListener('execute', function () {
-				var win = new qx.ui.window.Window();
-				win.setLayout(new qx.ui.layout.VBox());
-				var pass = new qx.ui.form.PasswordField();
-				win.add( new qx.ui.basic.Label( "Enter new password:" ) );
-				win.add(pass, {flex : 1});
-				pass.addListenerOnce( 'appear', pass.focus, pass );
-				win.add( new qx.ui.basic.Label( "Retype password:" ) );
-				var pass2 = new qx.ui.form.PasswordField();
-				win.add(pass2, {flex : 1});
-				var button = new qx.ui.form.Button( "Save password" );
-				button.addListener( 'execute', function () {
-					if ( pass.getValue().length && ( pass.getValue() === pass2.getValue() ) ){
-						this.__socket.emit( 'password', pass.getValue() );
-						win.close();
-					} else {
-						alert( 'Password not typed correctly twice! Please retry' );
-					}
-				}, this );
-				win.add( button, { flex : 1 });
-				win.open();
-				win.center();
-				win.addListener( 'close', function () {
-					button.destroy();
-					pass.destroy();
-					pass2.destroy();
-					win.destroy();
-				});
-			}, this);
-			return button;
-		},
-
-		/**
-		* Creates the server log button
-		* @return {qx.ui.menu.Button} the button
-		*/
-		__getServerLogButton : function () {
-			var button = new qx.ui.menu.Button('Server log');
-			button.setBlockToolTip(false);
-			button.setToolTipText("To display server logs");
-			button.addListener('execute', function () {
-				function displayLog(data) {
-					if ( typeof data === "object" ) data = JSON.stringify( data, null, "  " );
-					log.log( data + '\n', 'yellow');
-				}
-				var win = new qx.ui.window.Window('Server log').set(
-					{width : 600, height : 500, layout : new qx.ui.layout.HBox()});
-				var log = new desk.Xterm.Logger().set({backgroundColor : 'black'});
-				win.add(log, {flex : 1});
-				this.__setEmitLog(true);
-				this.__socket.on("log", displayLog);
-				win.addListener('close', function () {
-					this.__socket.removeListener('log', displayLog);
-					this.__setEmitLog(false);
-				}, this);
-				win.open();
-				win.center();
-			}, this);
-			return button;
-		},
-
-
 		__createErrorContainer : function () {
 
 			const cont = this.__errorContainer = new qx.ui.container.Composite();
@@ -916,7 +853,7 @@ qx.Class.define("desk.Actions",
 		* @return {Object} settings
 		*/
 		getSettings : function () {
-			return JSON.parse(JSON.stringify(this.__settings));
+			return deskWeb.Actions.getSettings();
 		},
 
 		/**
@@ -925,10 +862,8 @@ qx.Class.define("desk.Actions",
 		* @return {Object} action parameters as a JSON object
 		*/
 		getAction : function (name) {
-			var action = this.__settings.actions[name];
-			return action ? JSON.parse(JSON.stringify(action)) : null;
+			return deskWeb.Actions.getAction(name);
 		},
-
 
 		/**
 		* Returns the container which lists all ongoing actions
@@ -954,7 +889,9 @@ qx.Class.define("desk.Actions",
 		*/
 		killAction : function (handle, callback, context) {
 
-			desk.Actions.execute({manage : 'kill', actionHandle : handle}, callback, context);
+			deskWeb.Actions.execute({manage : 'kill', actionHandle : handle}).then(
+				res => callback && callback.call(context, null, res),
+				err => callback && callback.call(context, err));
 
 		},
 
@@ -988,53 +925,7 @@ qx.Class.define("desk.Actions",
 			if ( !params ) return;
 			res.action = params.POST.action;
 
-			if ( params.listener ) {
-
-				if ( this.__socket )
-					this.__socket.removeListener( "actionEvent", params.listener );
-
-				if ( ( res?.status != 'CACHED' ) && this.__recordedActions ) {
-
-					for ( let type of [ "log", "err" ] )
-						desk.FileSystem.getFileURL(
-							res.outputDirectory + "action." + type );
-
-				}
-
-				if ( ( res?.status === 'CACHED' ) || !this.__socket ) {
-
-					params.listener( {
-
-						handle : res.handle,
-						type : "outputDirectory",
-						data : res.outputDirectory
-
-					} );
-
-					for ( let [ type, stream ] of [ [ "log", "stdout" ], [ "err", "stderr" ] ] ) {
-
-						const log = await desk.FileSystem.readFileAsync(
-							res.outputDirectory + "action." + type );
-
-						for ( let line of log.split( '\n' ) ) {
-
-							params.listener( {
-
-								handle : res.handle,
-								type : stream,
-								data : line + "\n"
-
-							} );
-
-						}
-
-					}
-
-				}
-
-			}
-
-			if (this.__recordedActions && this.__engine)
+			if (this.__recordedActions && deskWeb.Actions.getEngine())
 				this.__recordedActions[this.__getActionSHA(params.POST)] = res;
 
 			delete this.__runningActions[ res.handle ];

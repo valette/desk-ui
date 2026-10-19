@@ -1,11 +1,13 @@
 /**
  * Singleton helper class for file system operations : path->URL conversion, session management etc...
+ * Thin adapter over the desk-web FileSystem singleton.
  * @lint ignoreDeprecated( alert )
  * @ignore ( _.* )
  * @ignore ( async.* )
- * @ignore ( desk_startup_script )
  * @ignore ( require )
  */
+const deskWeb = require('desk-web');
+
 qx.Class.define("desk.FileSystem", 
 {
 	extend : qx.core.Object,
@@ -14,25 +16,12 @@ qx.Class.define("desk.FileSystem",
 
 	construct : function() {
 		desk.core.AddPromises.getInstance();
-		try {
-			this.__baseURL = 'file://' + require('desk-base').getRootDir();
-		} catch (e) {
-			var href = window.location.href.split( "?" ).shift();
-			var extension = href.split( '/' ).pop().split( '?' )[ 0 ].split('.' ).pop();
-			if ( extension === 'html' ) {
-				href = href.split( '/' );
-				href.pop();
-				href = href.join( '/' ) + '/';
-			}
-
-			this.__baseURL = ( typeof desk_startup_script === "string" ) ? href : qx.bom.Cookie.get("homeURL");
-			if ( !this.__baseURL ) this.__baseURL = href;
-		}
 	},
 
 	statics : {
+
 		/**
-		* Loads a file into memory. Depending on the file type, the result can be a string, a json object or an xml element
+		* Loads a file into memory. The result is a string
 		*
 		* @param file {String} the file to load
 		* @param options {Object} options which can be : 
@@ -42,48 +31,32 @@ qx.Class.define("desk.FileSystem",
 		*   forceText : true/false // to force text output <br>
 		* }
 		* </pre>
-		* @param callback {Function} success callback, with request as first parameter
+		* @param callback {Function} success callback, with error and result as parameters
 		* @param context {Object} optional context for the callback
-		* 
-		* <pre class='javascript'>
-		* example :<br>
-		* desk.FileSystem.readFile ("myFilePath", function (err, result) {<br>
-		*   if (!err) {<br>
-		*      // do something with result<br>
-		*   } else {<br>
-		*      // read error message<br>
-		*   }<br>
-		*});<br>
-		*</pre>
 		*/
 		readFile : function (file, options, callback, context) {
-			var url = desk.FileSystem.getFileURL(file);
-			desk.FileSystem.readURL(url, options, callback, context);
+			if (typeof options === "function") {
+				context = callback;
+				callback = options;
+				options = {};
+			}
+			deskWeb.FileSystem.readFile(file, options || {}).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err));
 		},
 
 		/**
-		* Loads a URL into memory. Depending on the file type, the result can be a string, a json object or an xml element
+		* Loads a URL into memory. The result is a string
 		*
 		* @param url {String} the url to load
 		* @param options {Object} options which can be : 
 		* <pre class='javascript'>
 		* { <br>
-		*   cache : true/false or action result// enable/disable cache (false by default) <br>
+		*   cache : true/false // enable/disable cache (false by default) <br>
 		* }
 		* </pre>
-		* @param callback {Function} success callback, with request as first parameter
+		* @param callback {Function} success callback, with error and result as parameters
 		* @param context {Object} optional context for the callback
-		* 
-		* <pre class='javascript'>
-		* example :<br>
-		* desk.FileSystem.readURL ("myURL", function (err, result) {<br>
-		*   if (!err) {<br>
-		*      // do something with result<br>
-		*   } else {<br>
-		*      // read error message<br>
-		*   }<br>
-		*});<br>
-		*</pre>
 		*/
 		readURL : function (url, options, callback, context) {
 			if (typeof options === "function") {
@@ -91,23 +64,9 @@ qx.Class.define("desk.FileSystem",
 				callback = options;
 				options = {};
 			}
-
-			options = options || {};
-			const cache = options.cache;
-			if ( !cache ) url += "?nocache=" + Math.random();
-			else if ( cache?.timeStamp ) url += "?nocache=" + cache.timeStamp;
-
-			const req = new qx.io.request.Xhr(url);
-			req.setParser( res => res );
-			req.addListener('load', function () {
-				if (typeof callback === "function") callback.call(context, null, req.getResponseText());
-				req.dispose();
-			});
-			req.addListener('fail', function (e) {
-				if (typeof callback === "function") callback.call(context, req.getStatusText());
-				req.dispose();
-			});
-			req.send();					
+			deskWeb.FileSystem.readURL(url, options || {}).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err));
 		},
 
 		/**
@@ -118,13 +77,6 @@ qx.Class.define("desk.FileSystem",
 		* @param options {Object} options (optional) such as {binary : true}
 		* @param callback {Function} callback when done
 		* @param context {Object} optional context for the callback
-		* 
-		* <pre class="javascript">
-		* example : <br>
-		* desk.FileSystem.writeFile ("myFilePath", myContent, function (err) {<br>
-		* // here, the file has been written to disk<br>
-		* });<br>
-		* </pre>
 		*/
 		writeFile : function (file, content, options, callback, context) {
 			if (!options) {
@@ -134,23 +86,10 @@ qx.Class.define("desk.FileSystem",
 				callback = options;
 				options = {};
 			}
-
-			var params = {
-				action : "write_string",
-				file_name : desk.FileSystem.getFileName(file),
-				data : content,
-				output_directory : desk.FileSystem.getFileDirectory(file)
-			};
-
-			if (options.binary) {
-				params.action = "write_binary";
-				delete params.data;
-				content.base64data = qx.util.Base64.encode(content, true);
-			}
-
-			desk.Actions.execute(params, callback, context);
+			deskWeb.FileSystem.writeFile(file, content, options).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err));
 		},
-
 
 		/**
 		* Writes an object to a JSON file
@@ -159,21 +98,11 @@ qx.Class.define("desk.FileSystem",
 		* @param content {Object} the object to write
 		* @param callback {Function} callback when done
 		* @param context {Object} optional context for the callback
-		* 
-		* <pre class="javascript">
-		* example : <br>
-		* desk.FileSystem.writeJSON ("myFilePath", myContent, function () {<br>
-		* // here, the file has been written to disk<br>
-		* });<br>
-		* </pre>
 		*/
 		writeJSON : function (file, content, callback, context) {
-			desk.Actions.execute({
-				action : "write_string",
-				file_name : desk.FileSystem.getFileName(file),
-				data : JSON.stringify(content),
-				output_directory : desk.FileSystem.getFileDirectory(file)
-			}, callback, context);
+			deskWeb.FileSystem.writeJSON(file, content).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err));
 		},
 
 		/**
@@ -181,48 +110,25 @@ qx.Class.define("desk.FileSystem",
 		*
 		* @param name {String} the file name
 		* @param content {Object} the content to write
-		* @param callback {Function} callback when done
+		* @param callback {Function} callback when done, receives (err, file)
 		* @param context {Object} optional context for the callback
-		* 
-		* <pre class="javascript">
-		* example : <br>
-		* desk.FileSystem.writeCachedFile (myContent, function (err, file) {<br>
-		* // here, the file has been written to disk, its location <br>
-		* // given by the 'file' callback parameter <br>
-		* });<br>
-		* </pre>
 		*/
 		writeCachedFile : function (name, content, callback, context) {
-			var sha = require( "crypto" ).createHash("SHA1");
-			sha.update(content);
-			var hash = sha.digest("hex");
-			var file = "cache/" + hash[0] + "/" + hash[1] + "/" + hash +
-				"/" + name;
-			async.waterfall([
-				function (callback) {
-					desk.FileSystem.exists(file, callback);
-				},
-				function (exists, callback) {
-					if (exists) {
-						callback();
-						return;
-					}
-					desk.FileSystem.writeFile(file, content, callback);
-				}
-			], function (err) {
-				callback = callback || function () {};
-				callback.call(context, err, file);
-			});
+			deskWeb.FileSystem.writeCachedFile(name, content).then(
+				file => callback.call(context, null, file),
+				err => callback.call(context, err));
 		},
 
 		/**
 		* creates a (possibly already existing) directory
-		* @param dir {String} the directory to ceate
-		* @param callback {Function} success callback, with request as first parameter
+		* @param dir {String} the directory to create
+		* @param callback {Function} success callback
 		* @param context {Object} optional context for the callback
 		*/
 		mkdirp : function (dir, callback, context) {
-			desk.Actions.execute({action : "mkdirp", directory: dir}, callback, context);
+			deskWeb.FileSystem.mkdirp(dir).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err));
 		},
 
 		/**
@@ -230,19 +136,9 @@ qx.Class.define("desk.FileSystem",
 		*
 		* @param file {String} the file
 		* @return {string} the directory the file resides in
-		* <pre class="javascript">
-		* example : 
-		* desk.FileSystem.getFileDirectory ('data/test/foo.txt');
-		* returns 'data/test/'
-		* </pre>
 		*/
 		getFileDirectory : function (file) {
-			var slashIndex = file.lastIndexOf('/');
-			if (slashIndex >= 0) {
-				return file.substring(0, slashIndex+1);
-			} else {
-				return '/';
-			}
+			return deskWeb.FileSystem.getFileDirectory(file);
 		},
 
         /**
@@ -250,19 +146,9 @@ qx.Class.define("desk.FileSystem",
 		*
 		* @param file {String} the file
 		* @return {string} file extension
-		* <pre class="javascript">
-		* example : <br>
-		* desk.FileSystem.getFileDirectory('data/test/foo.txt'); <br>
-		* returns 'txt'<br>
-		* </pre>
 		*/
         getFileExtension : function (file) {
-			var dotIndex = file.lastIndexOf('.');
-			if (dotIndex >= 0) {
-				return file.substring(dotIndex + 1);
-			} else {
-				return '';
-			}
+			return deskWeb.FileSystem.getFileExtension(file);
 		},
 
 		/**
@@ -270,19 +156,9 @@ qx.Class.define("desk.FileSystem",
 		*
 		* @param file {String} the file
 		* @return {string} name of the file
-		* <pre class="javascript">
-		* example : 
-		* desk.FileSystem.getFileName ('data/test/foo.txt');
-		* returns 'foo.txt'
-		* </pre>
-		*/	
+		*/
 		getFileName  : function (file) {
-			var slashIndex = file.lastIndexOf('/');
-			if (slashIndex >= 0) {
-				return file.substring(slashIndex + 1, file.length);
-			} else {
-				return file;
-			}
+			return deskWeb.FileSystem.getFileName(file);
 		},
 
 		/**
@@ -293,18 +169,7 @@ qx.Class.define("desk.FileSystem",
 		* @return {String} the file URL
 		*/
 		getFileURL : function (file) {
-
-			if ( file.startsWith( '/') ) {
-				var entries = file.split( "/" );
-				entries.shift();
-				var first = entries.shift();
-				if ( first !== "home" ) throw new Error( 'cannot acces to ' + file );
-				var second = entries.shift();
-				file = file.replace( '/' + first + '/' + second, "home" );
-			}
-
-			var actions = desk.FileSystem.getInstance();
-			return actions.__baseURL + file;
+			return deskWeb.FileSystem.getFileURL(file);
 		},
 
 		/**
@@ -365,19 +230,9 @@ qx.Class.define("desk.FileSystem",
 		* @param context {Object} optional context for the callback
 		*/
 		executeScript : function (file, callback, context) {
-			desk.FileSystem.readFile(file, function (err, content) {
-				if (err) {
-					if (typeof callback === "function") callback.call(context, err);
-					return;
-				}
-				var script = document.createElement('script');
-				script.setAttribute('type','text/javascript');
-				script.text = '(function (__dirname) {' + content
-					+ '\n})("' + desk.FileSystem.getFileDirectory(file)
-					+ '")\n//# sourceURL=' + file;
-				document.getElementsByTagName('body')[0].appendChild(script);
-				if (typeof callback === "function") callback.call(context, null);
-			});
+			deskWeb.FileSystem.executeScript(file).then(
+				() => callback && callback.call(context, null),
+				err => callback && callback.call(context, err));
 		},
 
 		/**
@@ -387,22 +242,9 @@ qx.Class.define("desk.FileSystem",
 		* @param context {Object} optional context for the callback
 		*/
 		exists : function (path, callback, context) {
-			desk.Actions.execute({
-				action : "exists",
-				path : path,
-				stdout : true
-			}, function (err, message) {
-				if (err || !message?.stdout) {
-					callback.call(context, err || new Error("No response"), false);
-					return;
-				}
-				try {
-					callback.call(context, null, JSON.parse(message.stdout));
-				} catch (e) {
-					callback.call(context, e, false);
-				}
-			});
-			return;
+			deskWeb.FileSystem.exists(path).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err, false));
 		},
 
 		/**
@@ -412,21 +254,9 @@ qx.Class.define("desk.FileSystem",
 		* @param context {Object} optional context for the callback
 		*/
 		readDir : function (path, callback, context) {
-			desk.Actions.execute({
-				action : 'ls',
-				directory : path,
-				stdout  : true
-			}, function (err, message) {
-				if (err || !message?.stdout) {
-					callback.call(context, err || new Error("No response"), null);
-					return;
-				}
-				try {
-					callback.call(context, null, JSON.parse(message.stdout));
-				} catch (e) {
-					callback.call(context, e, null);
-				}
-			});
+			deskWeb.FileSystem.readDir(path).then(
+				res => callback.call(context, null, res),
+				err => callback.call(context, err, null));
 		},
 
 		/**
@@ -436,28 +266,9 @@ qx.Class.define("desk.FileSystem",
 		* @param context {Object} optional context for the callback
 		*/
 		includeScripts : function( scripts, callback, context ) {
-
-			async.each(scripts, function (url, callback) {
-
-				const req = new qx.bom.request.Script();
-				if ( !url.includes( "?" ) ) url += "?cache=" + Math.random();
-				req.open("GET", url);
-				req.onload = () => {
-					req.dispose();
-					callback();
-				};
-
-				req.onerror = function () {
-					req.dispose();
-					callback("Could not load " + url);
-				};
-				req.send();
-
-			}, function (err) {
-
-				if (typeof callback === 'function') callback.call(context, err);
-
-			} );
+			deskWeb.FileSystem.includeScripts(scripts).then(
+				() => callback && callback.call(context, null),
+				err => callback && callback.call(context, err));
 		},
 
 		/**
@@ -466,7 +277,16 @@ qx.Class.define("desk.FileSystem",
 		* @return {String} baseURL
 		*/
 		getBaseURL : function () {
-			return desk.FileSystem.getInstance().__baseURL;
+			return deskWeb.FileSystem.getBaseURL();
+		},
+
+		/**
+		* Sets the base URL string (delegated to desk-web)
+		*
+		* @param baseURL {String} baseURL
+		*/
+		setBaseURL : function ( baseURL ) {
+			deskWeb.FileSystem.setBaseURL( baseURL );
 		},
 
 		/**
@@ -476,20 +296,12 @@ qx.Class.define("desk.FileSystem",
 		* @param downloadName {String} optional file download name
 		*/
 		downloadFile : function ( file, downloadName ) {
-
-			const a = document.createElement('a');
-			a.href = desk.FileSystem.getFileURL( file );
-			document.body.appendChild(a);
-			a.download = downloadName || desk.FileSystem.getFileName( file );
-			a.click();
-			document.body.removeChild(a);
-
+			deskWeb.FileSystem.downloadFile( file, downloadName );
 		}
 
 	},
 
 	members : {
-		__baseURL : null,
 
 		/**
 		* Returns the directory for the given file, session type and Id

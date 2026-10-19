@@ -1,6 +1,10 @@
 /**
- * Singleton helper class for parsing URL parameters
+ * Singleton helper class for parsing URL parameters.
+ * Thin adapter over the desk-web URLParameters singleton.
+ * @ignore (require)
  */
+
+const deskWeb = require('desk-web');
 
 qx.Class.define("desk.URLParameters", 
 {
@@ -10,34 +14,23 @@ qx.Class.define("desk.URLParameters",
 
 	construct : function() {
 
-		const href = window.location.href;
-		const split = href.split( "?" );
-		if ( split.length < 2 ) return;
-		const line = split.pop();
-
-		for ( let param of line.split( "&" ) ) {
-
-			let [ name, value ] = param.split( "=" );
-			try { value = JSON.parse( value ); } catch( e ) {}
-			desk.URLParameters.parameters[ name ] = value;
-
-		}
+		this.base(arguments);
 
 	},
 
 	statics : {
 
-		parameters : {},
+		parameters : deskWeb.URLParameters.parameters,
 
         /**
 		* returns the URL provided parameter if it exists
 		* e.g. : www.myadress.com/desk/?myParam=hello
-		* @param bame {String} parameter name
-		* @return {String} file extension
+		* @param name {String} parameter name
+		* @return {*} the parameter value (undefined if absent)
 		*/
 		getParameter : function ( name ) {
 
-			return desk.URLParameters.parameters[ name ];
+			return deskWeb.URLParameters.getParameter( name );
 
 		},
 
@@ -48,31 +41,7 @@ qx.Class.define("desk.URLParameters",
 		*/
 		parseParameters : function ( params ) {
 
-			function parse( value ) {
-
-				let parsed = value;
-				try { parsed = JSON.parse( value ); } catch( e ) {}
-				return parsed;
-
-			}
-
-			const names = Object.keys( params );
-
-			for ( let [ key, value ] of Object.entries( desk.URLParameters.parameters ) ) {
-
-				if ( !names.includes( key ) ) {
-					console.warn( "Parameter " + key + " is not a proposed parameter" );
-					continue;
-				}
-
-				let oldValue = params[ key ];
-
-				if ( Array.isArray( oldValue ) && !Array.isArray( value ) )
-					value = value.split( "," ).map( parse );
-
-				params[ key ] = value;
-
-			}
+			deskWeb.URLParameters.parseParameters( params );
 
 			console.log( "URL parameters : " );
 			console.log( params );
