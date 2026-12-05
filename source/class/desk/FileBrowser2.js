@@ -1,0 +1,2718 @@
+/**
+ * ============================================================================
+ * desk.FileBrowser2
+ * ============================================================================
+ * A file browser with exactly the same functionalities as desk.FileBrowser,
+ * plus two display types that replace the classical expandable tree :
+ * an "icon" grid and a "list" view.
+ *
+ * The GNOME-Files-like header bar lets you switch between the two display
+ * types :
+ *    [Up]  [Refresh]  <current directory>       [ Icon ] [ List ]
+ *
+ *   - Icon display : the contents of the current directory are shown as a
+ *     wrapping grid of icons (folders are entered by double-clicking them,
+ *     the [Up] button goes back to the parent directory). File names are
+ *     centered under the icons and wrap on up to four lines (a truncated
+ *     name reveals the full one in a tooltip). A filter bar is stuck at the
+ *     bottom of the right-hand column, under the icon grid (the "Places"
+ *     sidebar spans the whole height), and filters folders as well as
+ *     files. The [Refresh] button re-reads the current directory.
+ *   - List display : the contents of the current directory are shown as a
+ *     flat virtual list (only the visible rows are realized), with three
+ *     columns : name, size and modification date. Double-clicking a folder
+ *     enters it, double-clicking a file opens it.
+ *
+ * Usage :
+ *   var browser = new desk.FileBrowser2("data");        // embedded widget
+ *   var browser = new desk.FileBrowser2("data", true);  // standalone window
+ *
+ * The display type can also be set programmatically :
+ *   browser.setDisplayType("icon"); // or "list"
+ *   browser.getDisplayType();
+ *
+ * Load it in DESK by opening this file in the file browser and executing it
+ * (double-clicking a *.js file when permissions allow), or by requiring it
+ * from code/init.js, then simply use the class from the console or any script.
+ *
+ * @ignore (async.each)
+ * ============================================================================
+ */
+
+qx.Class.define("desk.FileBrowser2",
+{
+	extend : qx.ui.container.Composite,
+
+	/**
+	* Creates a new file browser
+	* @param baseDir {String} directory to browse. Defaults to "data"
+	* @param standAlone {bool} defines whether the container should be
+	* embedded in a window or not (default : false).
+	*/
+	construct : function(baseDir, standAlone) {
+		baseDir = baseDir || "data";
+		if (baseDir.substr(-1) === '/') {
+			baseDir = baseDir.substr(0, baseDir.length - 1);
+		}
+
+		this.base(arguments);
+		this.__fileBrowsers.push(this);
+
+		this.setLayout(new qx.ui.layout.VBox(8));
+		this.__standAlone = standAlone || false;
+
+		this.__actionCallbacks = [];
+		this.__actionNames = [];
+
+		// pool of reusable icon cell widgets (per instance, not shared)
+		this.__iconCellPool = [];
+		// pool of reusable list row widgets (per instance, not shared)
+		this.__listCellPool = [];
+
+		// current display type ("icon" or "list"), defaults to icon
+		this.__displayType = "icon";
+		// selection for the icon view (array of file models) ; the anchor
+		// marks the reference item for shift+click range selection
+		this.__iconSelection = [];
+		this.__iconSelectionAnchor = null;
+		// selection for the list view, same convention as the icon view
+		this.__listSelection = [];
+		this.__listSelectionAnchor = null;
+
+		// ------------------------------------------------------------------
+		// icon view : a virtual grid of icons
+		// ------------------------------------------------------------------
+		this.__createIconView();
+
+		// ------------------------------------------------------------------
+		// list view : a flat virtual list (name / size / modification date)
+		// ------------------------------------------------------------------
+		this.__createListView();
+
+		// ------------------------------------------------------------------
+		// layout : toolbar / body( sidebar | column(stack(iconView, listView),
+		//                                                  filter) )
+		// ------------------------------------------------------------------
+		this.__createToolBar();
+
+		this.__createFilter();
+
+		this.__stack = new qx.ui.container.Stack();
+		this.__stack.add(this.__iconScrollerPane);
+		this.__stack.add(this.__listView);
+
+		if (this.__standAlone) {
+			// GNOME-Files-like layout : a "Places" sidebar on the left that
+			// spans the whole height of the window, and on the right the
+			// view (icon grid / list) with the filter bar stuck at the
+			// bottom, under the view.
+			var body = new qx.ui.container.Composite();
+			body.setLayout(new qx.ui.layout.HBox(0));
+			var right = new qx.ui.container.Composite();
+			right.setLayout(new qx.ui.layout.VBox(0));
+			right.add(this.__stack, {flex : 1});
+			right.add(this.__filterBox);
+			body.add(this.__getShortcutsContainer());
+			body.add(right, {flex : 1});
+			this.add(body, {flex : 1});
+		} else {
+			this.add(this.__stack, {flex : 1});
+		}
+
+		// add root directory
+		this.updateRoot(baseDir);
+
+		this.setFileHandler(this.__defaultFileHandler);
+		desk.Actions.init(this.__createDefaultStaticActions, this);
+
+		if (this.__standAlone) {
+			// fit the available viewport width (the DESK pane can be narrow),
+			// up to a comfortable 760px so the sidebar + icon grid stay usable
+			var availWidth = (typeof window !== "undefined" && window.innerWidth) ?
+				window.innerWidth : 760;
+			var winWidth = Math.min(760, Math.max(480, availWidth - 4));
+
+			var win = this.__window = new qx.ui.window.Window();
+			win.set({ShowMinimize : false,
+				layout : new qx.ui.layout.VBox(),
+				caption : this.__baseDir,
+				width : winWidth,
+				height : 620
+			});
+			win.add(this, {flex : 1});
+			win.addListener('close', function () {
+				this.destroy();
+				win.destroy();
+			}, this);
+			win.open();
+		}
+
+		// show the default display type
+		this.__setView(this.__displayType);
+	},
+
+	destruct : function() {
+
+		desk.Actions.getInstance().removeListenerById( this.__actionListener );
+		if ( this.__standAlone ) this.__window.destroy();
+		if ( this.__listLayer ) this.__listLayer.dispose();
+		if ( this.__listView ) this.__listView.dispose();
+		if ( this.__listCellPool ) {
+			while (this.__listCellPool.length) {
+				this.__listCellPool.pop().dispose();
+			}
+		}
+		if ( this.__filterBox && !this.__filterBox.getLayoutParent() ) {
+			this.__filterBox.dispose();
+		}
+		if ( this.__iconLayer ) this.__iconLayer.dispose();
+		if ( this.__iconScroller ) this.__iconScroller.dispose();
+		if ( this.__iconCellPool ) {
+			while (this.__iconCellPool.length) {
+				this.__iconCellPool.pop().dispose();
+			}
+		}
+
+		qx.util.DisposeUtil.destroyContainer(this);
+		for (var i = 0; i < this.__fileBrowsers.length; i++) {
+			if (this.__fileBrowsers[i] === this) {
+				this.__fileBrowsers.splice(i, 1);
+				return;
+			}
+		}
+	},
+
+	members : {
+		__displayHiddenFiles : false,
+		__actionListener: null, // listens for action updates;
+
+		// ------------------------------------------------------------------
+		// icon view members
+		// ------------------------------------------------------------------
+		__iconScroller : null,
+		__iconLayer : null,
+		__iconColumns : 1,
+		__iconCellWidth : 110,
+		__iconCellHeight : 170,
+		__iconDecorators : null,
+		__iconSelection : null,
+		__iconSelectionAnchor : null,
+		__iconCellPool : null,
+		__iconLabelCache : null,
+
+		// ------------------------------------------------------------------
+		// list view members
+		// ------------------------------------------------------------------
+		__listView : null,      // header + scroller, the widget put in the stack
+		__listHeader : null,
+		__listScroller : null,
+		__listLayer : null,
+		__listCellProvider : null,
+		__listCellPool : null,
+		__listSelection : null,
+		__listSelectionAnchor : null,
+		__listDecorators : null,
+		__listRowHeight : 28,
+		__listSizeColumnWidth : 90,
+		__listDateColumnWidth : 155,
+		// the scrollers are wrapped in canvases so the selection-summary
+		// chip can float over the bottom right corner of the active view
+		__listScrollerPane : null,
+		__listSelectionOverlay : null,
+		__iconScrollerPane : null,
+		__iconSelectionOverlay : null,
+		// multiplier applied to the mouse wheel delta in both views (see
+		// __accelerateWheelScroll); 4 => one notch scrolls ~3 list rows
+		__wheelSpeedFactor : 4,
+
+		/**
+		* Makes mouse wheel scrolling faster. qooxdoo converts one wheel
+		* notch into a small roll delta (~22-36 px, i.e. roughly one 28 px
+		* list row at the most), and icon grid rows are several times
+		* taller than list rows, so browsing large directories with the
+		* wheel feels very slow. The stock scroll-area wheel handler is
+		* registered as a plain "roll" listener when the scroller is
+		* constructed, so replacing the _onRoll property alone would have
+		* no effect : the registered listener is swapped for a wrapper that
+		* scales the delta before applying it. The delta object is created
+		* fresh for every native wheel event, so scaling it in place is
+		* safe (no state leaks to later events).
+		* @param scroller {qx.ui.virtual.core.Scroller} scroller to accelerate
+		*/
+		__accelerateWheelScroll : function(scroller) {
+			var factor = this.__wheelSpeedFactor;
+			if (factor <= 1) {
+				return;
+			}
+			var original = scroller._onRoll; // the MRoll._onRoll registered at construction
+			scroller.removeListener("roll", original, scroller);
+			scroller._onRoll = function (e) {
+				var delta = e.getDelta();
+				if (delta.y) {
+					delta.y = delta.y * factor;
+				}
+				if (delta.x) {
+					delta.x = delta.x * factor;
+				}
+				original.call(this, e);
+			};
+			scroller.addListener("roll", scroller._onRoll, scroller);
+		},
+
+		/**
+		* Creates a selection-summary chip : a small dark rounded label
+		* ("3 files selected \u00b7 16.7 MB") that floats over the bottom
+		* right corner of the active view. pointer-events:none lets clicks
+		* fall through to the icons / rows underneath.
+		* @return {qx.ui.basic.Label} the configured chip (initially excluded)
+		*/
+		__createSelectionOverlay : function() {
+			var overlay = new qx.ui.basic.Label("");
+			overlay.set({
+				visibility : "excluded",
+				padding : [4, 10],
+				textColor : "#ffffff",
+				decorator : new qx.ui.decoration.Decorator().set({
+					backgroundColor : "#333333",
+					radius : 5
+				})
+			});
+			overlay.getContentElement().setStyle("pointerEvents", "none");
+			return overlay;
+		},
+
+		/**
+		* Creates the icon view : a virtual grid (qx.ui.virtual.core.Scroller
+		* + qx.ui.virtual.layer.WidgetCell). This browser itself acts as the
+		* cell provider (getCellWidget / poolCellWidget).
+		*/
+		__createIconView : function() {
+			this.__iconScroller = new qx.ui.virtual.core.Scroller(
+				1, 1, this.__iconCellHeight, this.__iconCellWidth);
+			// accept drops anywhere in the icon view
+			this.__iconScroller.setDroppable(true);
+			this.__iconScroller.addListener("drop", this.__onDrop, this);
+			// prevent the native browser context menu on the grid
+			this.__iconScroller.addListener("contextmenu", function (e) {
+				if (e.preventDefault) e.preventDefault();
+			});
+
+			this.__iconLayer = new qx.ui.virtual.layer.WidgetCell(this);
+			this.__iconScroller.getPane().addLayer(this.__iconLayer);
+
+			var pane = this.__iconScroller.getPane();
+			pane.addListener("cellTap", this.__onIconTap, this);
+			pane.addListener("cellDbltap", this.__onIconDbltap, this);
+			pane.addListener("cellContextmenu", this.__onIconContextmenu, this);
+			pane.addListener("resize", this.__updateIconLayout, this);
+			this.__iconScroller.addListener("appear", this.__updateIconLayout, this);
+			this.__accelerateWheelScroll(this.__iconScroller);
+
+			// same canvas wrapper + selection chip as the list view
+			this.__iconScrollerPane = new qx.ui.container.Composite();
+			this.__iconScrollerPane.setLayout(new qx.ui.layout.Canvas());
+			this.__iconScrollerPane.add(this.__iconScroller, {edge : 0});
+			this.__iconSelectionOverlay = this.__createSelectionOverlay();
+			this.__iconScrollerPane.add(this.__iconSelectionOverlay,
+				{right : 20, bottom : 8});
+		},
+
+		/**
+		* Cell provider : returns the widget displayed in the given cell.
+		* Widgets are taken from the pool when available, otherwise a new
+		* cell is created.
+		* @param row {Integer} cell row
+		* @param column {Integer} cell column
+		* @return {qx.ui.core.Widget|null} the cell widget
+		*/
+		getCellWidget : function(row, column) {
+			var model = this.__iconModelAt(row, column);
+			if (!model) {
+				return null;
+			}
+			var cell = this.__iconCellPool.pop();
+			if (cell) {
+				this.__bindIconCell(cell, model);
+				return cell;
+			}
+			return this.__createIconCell(model);
+		},
+
+		/**
+		* Cell provider : releases a cell widget back to the pool. The widget
+		* is NOT destroyed here : the virtual layer removes it from its
+		* children afterwards, so destroying it now would break the layer.
+		* @param widget {qx.ui.core.Widget} the widget to release
+		*/
+		poolCellWidget : function(widget) {
+			this.__iconCellPool.push(widget);
+		},
+
+		/**
+		* Returns the model displayed at (row, column) or null
+		* @param row {Integer} cell row
+		* @param column {Integer} cell column
+		* @return {Object|null} the file model
+		*/
+		__iconModelAt : function(row, column) {
+			var files = this.__getCurrentFiles();
+			var index = row * this.__iconColumns + column;
+			return files[index] || null;
+		},
+
+		/**
+		* Builds the widget structure of one icon cell. The individual file
+		* model is bound by {@link #__bindIconCell}, so a pooled widget can
+		* be reused for another file.
+		* @param model {Object} the file model
+		* @return {qx.ui.container.Composite} the cell widget
+		*/
+		__createIconCell : function(model) {
+			var cell = new qx.ui.container.Composite();
+			cell.setLayout(new qx.ui.layout.VBox(6));
+			cell.set({padding : 6, draggable : true, cursor : "pointer"});
+
+			var icon = new qx.ui.basic.Image();
+			icon.set({width : 56, height : 56, scale : true, alignX : "center"});
+
+			// file name centered under the icon ; rich + wrap lets long
+			// names flow on up to four centered lines like GNOME files
+			var label = new qx.ui.basic.Label();
+			label.set({
+				rich : true,
+				wrap : true,
+				textAlign : "center",
+				alignX : "center",
+				alignY : "top",
+				width : this.__iconCellWidth - 12,
+				height : 90
+			});
+			// long unbroken words wrap onto several lines instead of
+			// being clipped at the label edge
+			label.getContentElement().setStyle("wordBreak", "break-word");
+			label.getContentElement().setStyle("overflowWrap", "break-word");
+
+			cell.add(icon);
+			cell.add(label);
+
+			// drag & drop support (same types as the list view) : the model
+			// is read from the cell at event time so pooled cells always
+			// refer to the file they currently display
+			cell.addListener("dragstart", function (e) {
+				this.__onCellDragstart(e,
+					cell.getUserData("fileBrowser2Model"));
+			}, this);
+			cell.addListener("dragend", this.__onDragEnd, this);
+			cell.addListener("droprequest", function (e) {
+				var m = cell.getUserData("fileBrowser2Model");
+				e.addData("file", m.getFullName());
+				e.addData("fileBrowser", this);
+			}, this);
+
+			this.__bindIconCell(cell, model);
+			return cell;
+		},
+
+		/**
+		* Binds a file model to an icon cell (icon, label, selection state)
+		* @param cell {qx.ui.container.Composite} the cell widget
+		* @param model {Object} the file model
+		*/
+		__bindIconCell : function(cell, model) {
+			cell.setUserData("fileBrowser2Model", model);
+			var children = cell.getChildren();
+			children[0].setSource(this.__getModelIconImage(model));
+			// escape for the rich label, truncate to about four lines
+			var value = qx.bom.String.escape(
+				this.__truncateLabel(model.getName(), 56));
+			children[1].setValue(value);
+			// size the label to its real wrapped line count so short names
+			// don't leave dead space under the icon (rows are sized per
+			// row by __updateIconLayout from the same measurements)
+			children[1].setHeight(this.__iconLabelHeight(
+				this.__iconLabelLines(model.getName())));
+			// tooltip reveals the full name even when it is truncated
+			children[1].setToolTipText(model.getName());
+
+			var decorators = this.__getIconDecorators();
+			cell.setDecorator(this.__iconSelection.indexOf(model) !== -1 ?
+				decorators.selected : decorators.normal);
+		},
+
+		/**
+		* Returns the icon resource for a file model (48px icons)
+		* @param model {Object} the file model
+		* @return {String} icon resource name
+		*/
+		__getModelIconImage : function(model) {
+			if (model.getChildren) {
+				return "icon/48/places/folder.png";
+			}
+			var image = "icon/48/mimetypes/office-document.png";
+			var name = model.getName();
+			switch (desk.FileSystem.getFileExtension(name).toLowerCase()) {
+			// 3D mesh / geometry files (custom triangle icon)
+			case "vtk":
+			case "vtp":
+			case "ply":
+			case "obj":
+			case "stl":
+			case "ctm":
+				image = "desk/tris.png";
+				break;
+			// medical / raster images (custom image icon)
+			case "mha":
+			case "mhd":
+			case "jpg":
+			case "png":
+			case "hdr":
+			case "tif":
+			case "nii":
+				image = "desk/img.png";
+				break;
+			// .nii.gz is a compressed image, any other .gz is an archive
+			case "gz" :
+				image = name.toLowerCase().split( "." ).slice( -2 ).join( "." ) === "nii.gz" ?
+					"desk/img.png" : "icon/48/mimetypes/archive.png";
+				break;
+			// archives
+			case "zip":
+			case "tar":
+			case "tgz":
+			case "bz2":
+			case "xz":
+			case "7z":
+			case "rar":
+				image = "icon/48/mimetypes/archive.png";
+				break;
+			// audio
+			case "mp3":
+			case "wav":
+			case "ogg":
+			case "flac":
+			case "aac":
+			case "m4a":
+				image = "icon/48/mimetypes/media-audio.png";
+				break;
+			// video
+			case "mp4":
+			case "avi":
+			case "mkv":
+			case "mov":
+			case "webm":
+			case "flv":
+				image = "icon/48/mimetypes/media-video.png";
+				break;
+			// plain text / source code
+			case "txt":
+			case "md":
+			case "log":
+			case "json":
+			case "py":
+			case "js":
+			case "c":
+			case "h":
+			case "css":
+			case "xml":
+			case "yml":
+			case "yaml":
+			case "ini":
+			case "sh":
+				image = "icon/48/mimetypes/text-plain.png";
+				break;
+			// html
+			case "html":
+			case "htm":
+				image = "icon/48/mimetypes/text-html.png";
+				break;
+			// spreadsheets
+			case "csv":
+			case "xls":
+			case "xlsx":
+			case "ods":
+				image = "icon/48/mimetypes/office-spreadsheet.png";
+				break;
+			// presentations
+			case "ppt":
+			case "pptx":
+				image = "icon/48/mimetypes/office-presentation.png";
+				break;
+			default:
+				break;
+			}
+			return image;
+		},
+
+		/**
+		* Shared decorators used to highlight the selected icon cells
+		* @return {Map} {normal:, selected:}
+		*/
+		__getIconDecorators : function() {
+			if (!this.__iconDecorators) {
+				this.__iconDecorators = {
+					normal : new qx.ui.decoration.Decorator().set({
+						width : 2,
+						style : "solid",
+						color : "rgba(0,0,0,0)",
+						backgroundColor : "rgba(0,0,0,0)"
+					}),
+					selected : new qx.ui.decoration.Decorator().set({
+						width : 2,
+						style : "solid",
+						color : "#4a74b8",
+						backgroundColor : "#d6e2f3"
+					})
+				};
+			}
+			return this.__iconDecorators;
+		},
+
+		/**
+		* Truncates a label with an ellipsis character
+		* @param text {String} text to truncate
+		* @param max {Integer} maximum length
+		* @return {String} truncated text
+		*/
+		__truncateLabel : function(text, max) {
+			return text.length > max ?
+				text.substring(0, max - 1) + "\u2026" : text;
+		},
+
+		/**
+		* Returns the number of text lines a file name wraps to at the icon
+		* label width (~94px), mirroring the wrap behavior of the icon labels
+		* (rich, wrap, break-word). Results are cached per name.
+		* @param name {String} the file name
+		* @return {Integer} wrapped line count, clamped between 1 and 4
+		*/
+		__iconLabelLines : function(name) {
+			if (!name) {
+				return 1;
+			}
+			if (!this.__iconLabelCache) {
+				this.__iconLabelCache = {};
+			}
+			if (this.__iconLabelCache[name] !== undefined) {
+				return this.__iconLabelCache[name];
+			}
+			// plain hidden span with the same font / width / wrap rules as
+			// the icon labels ; the used cssText mirrors the label styles
+			var span = document.createElement("span");
+			span.style.cssText =
+				"font:12px/21.6px \"Lucida Grande\",\"DejaVu Sans\",Verdana,sans-serif;" +
+				"width:94px;display:block;visibility:hidden;" +
+				"position:absolute;left:-9999px;top:0;white-space:normal;" +
+				"overflow-wrap:break-word;word-break:break-word;";
+			span.textContent = name;
+			document.body.appendChild(span);
+			var lineHeight = parseFloat(
+				window.getComputedStyle(span, null).lineHeight) || 21.6;
+			var lines = Math.max(1, Math.round(
+				span.getBoundingClientRect().height / lineHeight));
+			span.parentNode.removeChild(span);
+			lines = Math.min(4, lines);
+			this.__iconLabelCache[name] = lines;
+			return lines;
+		},
+
+		/**
+		* Height of an icon label wrapping on the given number of lines
+		* (line height 21.6px plus one pixel slack for font rounding)
+		* @param lines {Integer} wrapped line count (1 to 4)
+		* @return {Integer} label height in pixels
+		*/
+		__iconLabelHeight : function(lines) {
+			return Math.ceil(lines * 21.6 + 1);
+		},
+
+		/**
+		* Height of an icon grid row containing a name wrapped on the given
+		* number of lines : 6 padding + 56 icon + 6 gap + label + 6 padding
+		* @param lines {Integer} wrapped line count (1 to 4)
+		* @return {Integer} row height in pixels
+		*/
+		__iconRowHeight : function(lines) {
+			return this.__iconLabelHeight(lines) + 74;
+		},
+
+		/**
+		* Returns the files shown in the icon view : children of the current
+		* root directory, filtered by the filter field and the hidden files
+		* flag. In icon mode the filter applies to folders as well as files.
+		* @return {Array} array of file models
+		*/
+		__getCurrentFiles : function() {
+			var children = this.__root ? this.__root.getChildren().toArray() : [];
+			var filter = this.__filterField ?
+				this.__filterField.getValue().toLowerCase() : "";
+			var result = [];
+			children.forEach(function (node) {
+				if (node.getName().toLowerCase() === "loading") {
+					return; // skip the temporary "Loading" placeholder
+				}
+				var name = node.getName().toLowerCase();
+				if (!this.__displayHiddenFiles && name.indexOf(".") === 0) {
+					return;
+				}
+				if (!filter || name.indexOf(filter) !== -1) {
+					result.push(node);
+				}
+			}, this);
+			return result;
+		},
+
+		/**
+		* Recomputes the number of columns / rows and updates the icon grid
+		*/
+		__updateIconLayout : function() {
+			if (!this.__iconScroller) {
+				return;
+			}
+			var pane = this.__iconScroller.getPane();
+			var size = pane.getInnerSize();
+			var width = (size && size.width && size.width > 0) ?
+				size.width : this.__iconCellWidth;
+			var columns = Math.max(1, Math.floor(width / this.__iconCellWidth));
+			var files = this.__getCurrentFiles();
+			var rows = Math.max(1, Math.ceil(files.length / columns));
+			this.__iconColumns = columns;
+
+			var rowConfig = pane.getRowConfig();
+			rowConfig.setItemCount(rows);
+			rowConfig.resetItemSizes();
+			// each row is sized from the tallest wrapped name it contains,
+			// so short names leave no dead space between icon rows
+			for (var i = 0; i < rows; i++) {
+				var maxLines = 1;
+				for (var j = 0; j < columns; j++) {
+					var model = files[i * columns + j];
+					if (model) {
+						maxLines = Math.max(maxLines,
+							this.__iconLabelLines(model.getName()));
+					}
+				}
+				rowConfig.setItemSize(i, this.__iconRowHeight(maxLines));
+			}
+
+			var colConfig = pane.getColumnConfig();
+			colConfig.setItemCount(columns);
+			colConfig.resetItemSizes();
+			for (var j = 0; j < columns; j++) {
+				colConfig.setItemSize(j, this.__iconCellWidth);
+			}
+
+			// the pane listens to the row/column config changes and performs
+			// a full update of all layers (with proper window arguments).
+			// The grid appears empty until the pane is rendered (first
+			// appear / resize events trigger another pass).
+			pane.fullUpdate();
+		},
+
+		/**
+		* Refreshes the selection highlight of the visible icon cells
+		* (e.g. after a selection change)
+		*/
+		__iconRefreshSelection : function() {
+			if (!this.__iconLayer) {
+				return;
+			}
+			var decorators = this.__getIconDecorators();
+			var children = this.__iconLayer.getChildren();
+			for (var i = 0; i < children.length; i++) {
+				var cell = children[i];
+				if (cell.getUserData("cell.empty")) {
+					continue;
+				}
+				var model = cell.getUserData("fileBrowser2Model");
+				if (model) {
+					cell.setDecorator(this.__iconSelection.indexOf(model) !== -1 ?
+						decorators.selected : decorators.normal);
+				}
+			}
+		},
+
+		/**
+		* Selects the file clicked in the icon view. Plain click selects
+		* only the clicked file, ctrl+click toggles it, shift+click selects
+		* the whole range between the last clicked file (the anchor) and
+		* the clicked one, ctrl+shift+click merges that range into the
+		* current selection (GNOME Files behavior).
+		* @param e {qx.ui.virtual.core.CellEvent} cell tap event
+		*/
+		__onIconTap : function(e) {
+			var files = this.__getCurrentFiles();
+			var index = e.getRow() * this.__iconColumns + e.getColumn();
+			var model = files[index];
+			if (!model) {
+				this.__iconSelection = [];
+				this.__iconSelectionAnchor = null;
+			} else if (e.isShiftPressed()) {
+				// grow the selection from the anchor to the clicked cell
+				var anchor = this.__iconSelectionAnchor;
+				var anchorIndex = anchor ? files.indexOf(anchor) : -1;
+				if (!anchor || anchorIndex < 0) {
+					this.__iconSelection = [model];
+					this.__iconSelectionAnchor = model;
+				} else {
+					var range = files.slice(
+						Math.min(anchorIndex, index),
+						Math.max(anchorIndex, index) + 1);
+					if (e.isCtrlOrCommandPressed()) {
+						// ctrl+shift : add the range to the selection
+						var merged = this.__iconSelection.concat();
+						range.forEach(function (m) {
+							if (merged.indexOf(m) === -1) {
+								merged.push(m);
+							}
+						}, this);
+						this.__iconSelection = merged;
+					} else {
+						this.__iconSelection = range;
+					}
+					// the anchor stays put so repeated shift clicks keep
+					// extending from the same reference item
+				}
+			} else if (e.isCtrlOrCommandPressed()) {
+				var idx = this.__iconSelection.indexOf(model);
+				if (idx >= 0) {
+					this.__iconSelection.splice(idx, 1);
+				} else {
+					this.__iconSelection.push(model);
+				}
+				// a ctrl click re-anchors the next shift range
+				this.__iconSelectionAnchor = model;
+			} else {
+				this.__iconSelection = [model];
+				this.__iconSelectionAnchor = model;
+			}
+			this.__iconRefreshSelection();
+			this.__updateSelectionOverlay();
+			this.fireDataEvent("changeSelection",
+				new qx.data.Array(this.getSelectedFiles()));
+		},
+
+		/**
+		* Opens the file / enters the directory double-clicked in the icon view
+		* @param e {qx.ui.virtual.core.CellEvent} cell double tap event
+		*/
+		__onIconDbltap : function(e) {
+			var model = this.__iconModelAt(e.getRow(), e.getColumn());
+			if (!model) {
+				return;
+			}
+			if (model.getChildren) {
+				this.updateRoot(model.getFullName());
+			} else if (this.__fileHandler) {
+				this.__fileHandler(model.getFullName());
+			}
+		},
+
+		/**
+		* Opens the context menu on an icon cell
+		* @param e {qx.ui.virtual.core.CellEvent} cell context menu event
+		*/
+		__onIconContextmenu : function(e) {
+			var model = this.__iconModelAt(e.getRow(), e.getColumn());
+			if (model) {
+				this.__iconSelection = [model];
+				this.__iconSelectionAnchor = model;
+				this.__iconRefreshSelection();
+				this.__updateSelectionOverlay();
+				this.fireDataEvent("changeSelection",
+					new qx.data.Array(this.getSelectedFiles()));
+			}
+			// enable/disable "open in new window" for the clicked item even
+			// when the menu is already open (no "appear" event to rely on)
+			this.__updateOpenInNewWindowButton();
+			this.__ensureActionsMenu();
+			if (this.__contextMenu) {
+				this.__contextMenu.openAtPoint({
+					left : e.getDocumentLeft(),
+					top : e.getDocumentTop()
+				});
+			}
+		},
+
+		/**
+		* Fired when a drag starts on an icon cell
+		* @param e {qx.event.type.Drag} drag event
+		* @param model {Object} the dragged file model
+		*/
+		__onCellDragstart : function(e, model) {
+			e.addAction("move");
+			e.addType("fileBrowser");
+			e.addType("file");
+			var selection = this.getSelectedFiles();
+			var dragged = model.getFullName();
+			if (_.indexOf(selection, dragged) < 0) {
+				selection = [dragged];
+			}
+			this.__draggedNodes = selection;
+		},
+
+		/**
+		* Navigates to the parent directory (icon view)
+		*/
+		__onIconNavigateUp : function() {
+			var parent = desk.FileSystem
+				.getFileDirectory(this.__baseDir).replace(/\/+$/, "");
+			if (parent && parent !== this.__baseDir) {
+				this.updateRoot(parent);
+			}
+		},
+
+		// ------------------------------------------------------------------
+		// list view : a flat virtual list of the current directory, with
+		// name / size / modification date columns
+		// ------------------------------------------------------------------
+
+		/**
+		* Creates the list view : a column header on top of a virtual list
+		* (qx.ui.virtual.core.Scroller + qx.ui.virtual.layer.WidgetCell, one
+		* row per file). Each row cell is a widget built by
+		* {@link #__createListCell} with three columns : name, size and
+		* modification date. The layer uses a dedicated cell provider object
+		* so the icon view keeps its own getCellWidget / poolCellWidget.
+		*/
+		__createListView : function() {
+			var self = this;
+
+			this.__listView = new qx.ui.container.Composite();
+			this.__listView.setLayout(new qx.ui.layout.VBox(0));
+
+			// column header : Name / Size / Date Modified, aligned with the
+			// row columns below it (no left padding : the 22px spacer below
+			// matches the row icons exactly, so the "Name" header lines up
+			// with the names in the rows)
+			var header = new qx.ui.container.Composite();
+			header.set({
+				layout : new qx.ui.layout.HBox(8),
+				padding : [2, 8, 2, 0],
+				backgroundColor : "#f7f6f5",
+				decorator : new qx.ui.decoration.Decorator().set({
+					widthBottom : 1,
+					style : "solid",
+					color : "#d5d4d2"
+				})
+			});
+			// blank spacer as wide as the row file icons, so the "Name"
+			// header aligns with the names in the rows
+			header.add(new qx.ui.core.Spacer(22, 1));
+			var nameHeader = new qx.ui.basic.Label("Name");
+			nameHeader.set({textColor : "#555555", alignY : "middle"});
+			// same grow rule as the row names : without it the header name
+			// stays at its content width and the Size / Date header labels
+			// drift away from the row columns below them
+			nameHeader.setAllowGrowX(true);
+			header.add(nameHeader, {flex : 1});
+			var sizeHeader = new qx.ui.basic.Label("Size");
+			sizeHeader.set({
+				textColor : "#555555",
+				textAlign : "right",
+				alignY : "middle",
+				width : this.__listSizeColumnWidth
+			});
+			header.add(sizeHeader);
+			var dateHeader = new qx.ui.basic.Label("Date Modified");
+			dateHeader.set({
+				textColor : "#555555",
+				textAlign : "right",
+				alignY : "middle",
+				width : this.__listDateColumnWidth
+			});
+			header.add(dateHeader);
+			this.__listHeader = header;
+			this.__listView.add(header);
+
+			this.__listScroller = new qx.ui.virtual.core.Scroller(
+				1, 1, this.__listRowHeight,
+				this.__listSizeColumnWidth + this.__listDateColumnWidth);
+			// accept drops anywhere in the list view
+			this.__listScroller.setDroppable(true);
+			this.__listScroller.addListener("drop", this.__onDrop, this);
+			// prevent the native browser context menu on the list
+			this.__listScroller.addListener("contextmenu", function (e) {
+				if (e.preventDefault) e.preventDefault();
+			});
+
+			// the layer's cell provider is a dedicated object so the shared
+			// getCellWidget / poolCellWidget methods of the icon view are
+			// not reused for the list rows
+			this.__listCellProvider = {
+				getCellWidget : function(row, column) {
+					return self.__getListCellWidget(row);
+				},
+				poolCellWidget : function(widget) {
+					self.__listCellPool.push(widget);
+				}
+			};
+			this.__listLayer = new qx.ui.virtual.layer.WidgetCell(
+				this.__listCellProvider);
+			this.__listScroller.getPane().addLayer(this.__listLayer);
+
+			var pane = this.__listScroller.getPane();
+			pane.addListener("cellTap", this.__onListTap, this);
+			pane.addListener("cellDbltap", this.__onListDbltap, this);
+			pane.addListener("cellContextmenu", this.__onListContextmenu, this);
+			pane.addListener("resize", this.__updateListLayout, this);
+			this.__listScroller.addListener("appear", this.__updateListLayout, this);
+			this.__accelerateWheelScroll(this.__listScroller);
+
+			// the scroller is wrapped in a canvas so a small selection
+			// summary chip can float over the bottom right corner of the
+			// list. pointer-events:none lets clicks fall through to the
+			// rows underneath.
+			this.__listScrollerPane = new qx.ui.container.Composite();
+			this.__listScrollerPane.setLayout(new qx.ui.layout.Canvas());
+			this.__listScrollerPane.add(this.__listScroller, {edge : 0});
+			this.__listSelectionOverlay = this.__createSelectionOverlay();
+			this.__listScrollerPane.add(this.__listSelectionOverlay,
+				{right : 20, bottom : 8});
+
+			this.__listView.add(this.__listScrollerPane, {flex : 1});
+		},
+
+		/**
+		* Returns the model displayed at the given list row or null
+		* @param row {Integer} list row
+		* @return {Object|null} the file model
+		*/
+		__listModelAt : function(row) {
+			var files = this.__getCurrentFiles();
+			return files[row] || null;
+		},
+
+		/**
+		* Cell provider : returns the widget displayed in the given list row.
+		* Widgets are taken from the pool when available, otherwise a new
+		* cell is created.
+		* @param row {Integer} list row
+		* @return {qx.ui.core.Widget|null} the row widget
+		*/
+		__getListCellWidget : function(row) {
+			var model = this.__listModelAt(row);
+			if (!model) {
+				return null;
+			}
+			var cell = this.__listCellPool.pop();
+			if (cell) {
+				this.__bindListCell(cell, model);
+				return cell;
+			}
+			return this.__createListCell(model);
+		},
+
+		/**
+		* Builds the widget structure of one list row : a small file icon,
+		* the file name (flex, truncated with an ellipsis) and the right
+		* aligned size / modification date columns.
+		* @param model {Object} the file model
+		* @return {qx.ui.container.Composite} the row widget
+		*/
+		__createListCell : function(model) {
+			var cell = new qx.ui.container.Composite();
+			cell.setLayout(new qx.ui.layout.HBox(8));
+			cell.set({draggable : true, cursor : "pointer"});
+
+			var icon = new qx.ui.basic.Image();
+			icon.set({width : 22, height : 22, scale : true, alignY : "middle"});
+
+			// file name, single line : clipped with an ellipsis at the edge
+			// of its flex column instead of overflowing into the size column
+			var name = new qx.ui.basic.Label();
+			name.set({alignY : "middle"});
+			// allowGrowX is false by default, which makes getSizeHint clamp
+			// maxWidth to the content width, so the HBox flex could never
+			// grow the name : the Size / Date columns were then misplaced
+			// (their left edge varied from row to row). Letting the name
+			// grow (with an unbounded max width) fixes the alignment.
+			name.setAllowGrowX(true);
+			name.setMaxWidth(100000);
+			name.getContentElement().setStyle("overflow", "hidden");
+			name.getContentElement().setStyle("textOverflow", "ellipsis");
+			name.getContentElement().setStyle("whiteSpace", "nowrap");
+
+			var size = new qx.ui.basic.Label();
+			size.set({
+				textAlign : "right",
+				alignY : "middle",
+				textColor : "#555555",
+				width : this.__listSizeColumnWidth
+			});
+
+			var date = new qx.ui.basic.Label();
+			date.set({
+				textAlign : "right",
+				alignY : "middle",
+				textColor : "#555555",
+				width : this.__listDateColumnWidth
+			});
+
+			cell.add(icon);
+			cell.add(name, {flex : 1});
+			cell.add(size);
+			cell.add(date);
+
+			// drag & drop support (same types as the icon view) : the model
+			// is read from the cell at event time so pooled cells always
+			// refer to the file they currently display
+			cell.addListener("dragstart", function (e) {
+				this.__onListCellDragstart(e,
+					cell.getUserData("fileBrowser2Model"));
+			}, this);
+			cell.addListener("dragend", this.__onDragEnd, this);
+			cell.addListener("droprequest", function (e) {
+				var m = cell.getUserData("fileBrowser2Model");
+				e.addData("file", m.getFullName());
+				e.addData("fileBrowser", this);
+			}, this);
+
+			this.__bindListCell(cell, model);
+			return cell;
+		},
+
+		/**
+		* Binds a file model to a list row (icon, name, size, date and
+		* selection state)
+		* @param cell {qx.ui.container.Composite} the row widget
+		* @param model {Object} the file model
+		*/
+		__bindListCell : function(cell, model) {
+			cell.setUserData("fileBrowser2Model", model);
+			var children = cell.getChildren();
+			children[0].setSource(this.__getModelIconImage22(model));
+			children[1].setValue(this.__truncateLabel(model.getName(), 80));
+			children[1].setToolTipText(model.getName());
+			children[2].setValue(this.__formatListSize(model));
+			children[2].setToolTipText(model.getChildren ? null :
+				(model.getSize ? model.getSize() : 0) + " bytes");
+			children[3].setValue(this.__formatListDate(model));
+
+			var decorators = this.__getListDecorators();
+			cell.setDecorator(this.__listSelection.indexOf(model) !== -1 ?
+				decorators.selected : decorators.normal);
+		},
+
+		/**
+		* Returns the list row icon resource for a file model (22px icons)
+		* @param model {Object} the file model
+		* @return {String} icon resource name
+		*/
+		__getModelIconImage22 : function(model) {
+			if (model.getChildren) {
+				return "icon/22/places/folder.png";
+			}
+			var image = "icon/22/mimetypes/office-document.png";
+			var name = model.getName();
+			switch (desk.FileSystem.getFileExtension(name).toLowerCase()) {
+			// 3D mesh / geometry files (custom triangle icon)
+			case "vtk":
+			case "vtp":
+			case "ply":
+			case "obj":
+			case "stl":
+			case "ctm":
+				image = "desk/tris.png";
+				break;
+			// medical / raster images (custom image icon)
+			case "mha":
+			case "mhd":
+			case "jpg":
+			case "png":
+			case "hdr":
+			case "tif":
+			case "nii":
+				image = "desk/img.png";
+				break;
+			// .nii.gz is a compressed image, any other .gz is an archive
+			case "gz" :
+				image = name.toLowerCase().split( "." ).slice( -2 ).join( "." ) === "nii.gz" ?
+					"desk/img.png" : "icon/22/mimetypes/archive.png";
+				break;
+			// archives
+			case "zip":
+			case "tar":
+			case "tgz":
+			case "bz2":
+			case "xz":
+			case "7z":
+			case "rar":
+				image = "icon/22/mimetypes/archive.png";
+				break;
+			// audio
+			case "mp3":
+			case "wav":
+			case "ogg":
+			case "flac":
+			case "aac":
+			case "m4a":
+				image = "icon/22/mimetypes/media-audio.png";
+				break;
+			// video
+			case "mp4":
+			case "avi":
+			case "mkv":
+			case "mov":
+			case "webm":
+			case "flv":
+				image = "icon/22/mimetypes/media-video.png";
+				break;
+			// plain text / source code
+			case "txt":
+			case "md":
+			case "log":
+			case "json":
+			case "py":
+			case "js":
+			case "c":
+			case "h":
+			case "css":
+			case "xml":
+			case "yml":
+			case "yaml":
+			case "ini":
+			case "sh":
+				image = "icon/22/mimetypes/text-plain.png";
+				break;
+			// html
+			case "html":
+			case "htm":
+				image = "icon/22/mimetypes/text-html.png";
+				break;
+			// spreadsheets
+			case "csv":
+			case "xls":
+			case "xlsx":
+			case "ods":
+				image = "icon/22/mimetypes/office-spreadsheet.png";
+				break;
+			// presentations
+			case "ppt":
+			case "pptx":
+				image = "icon/22/mimetypes/office-presentation.png";
+				break;
+			default:
+				break;
+			}
+			return image;
+		},
+
+		/**
+		* Formats the size of a file model for the "Size" column (folders
+		* show a dash, like GNOME Files)
+		* @param model {Object} the file model
+		* @return {String} human readable size or a dash
+		*/
+		__formatListSize : function(model) {
+			if (model.getChildren) {
+				return "\u2014";
+			}
+			var size = model.getSize ? model.getSize() : 0;
+			var units = [ "B", "KB", "MB", "GB", "TB" ];
+			var i = 0;
+			while (size >= 1024 && i < units.length - 1) {
+				size /= 1024;
+				i++;
+			}
+			return (i === 0 ? Math.round(size) : size.toFixed(1)) + " " + units[i];
+		},
+
+		/**
+		* Formats the modification date of a file model for the "Date
+		* Modified" column (YYYY-MM-DD HH:MM, local time). Files without a
+		* modification time (broken symlinks) show a dash.
+		* @param model {Object} the file model
+		* @return {String} formatted date or a dash
+		*/
+		__formatListDate : function(model) {
+			var mtime = model.getMtime ? model.getMtime() : 0;
+			if (!mtime) {
+				return "\u2014";
+			}
+			var d = new Date(mtime);
+			var pad = function (n) {
+				return (n < 10 ? "0" : "") + n;
+			};
+			return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" +
+				pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+		},
+
+		/**
+		* Shared decorators used to highlight the selected list rows : the
+		* whole row gets a flat highlight band, like GNOME Files
+		* @return {Map} {normal:, selected:}
+		*/
+		__getListDecorators : function() {
+			if (!this.__listDecorators) {
+				this.__listDecorators = {
+					normal : new qx.ui.decoration.Decorator().set({
+						backgroundColor : "rgba(0,0,0,0)"
+					}),
+					selected : new qx.ui.decoration.Decorator().set({
+						backgroundColor : "#d6e2f3"
+					})
+				};
+			}
+			return this.__listDecorators;
+		},
+
+		/**
+		* Recomputes the number of rows (and the width of the single
+		* column) and updates the virtual list
+		*/
+		__updateListLayout : function() {
+			if (!this.__listScroller) {
+				return;
+			}
+			var pane = this.__listScroller.getPane();
+			var files = this.__getCurrentFiles();
+
+			var rowConfig = pane.getRowConfig();
+			rowConfig.setItemCount(files.length);
+			rowConfig.resetItemSizes();
+			for (var i = 0; i < files.length; i++) {
+				rowConfig.setItemSize(i, this.__listRowHeight);
+			}
+
+			var colConfig = pane.getColumnConfig();
+			colConfig.setItemCount(1);
+			colConfig.resetItemSizes();
+			var size = pane.getInnerSize();
+			var width = (size && size.width && size.width > 0) ?
+				size.width : 400;
+			colConfig.setItemSize(0, width);
+
+			// the header must span exactly the pane width so its Name /
+			// Size / Date columns line up with the rows : the pupose of
+			// the name flex column is to absorb the scrollbar width on
+			// the right (a fixed right padding would always be off by
+			// the scrollbar width whenever it is visible)
+			var scroller = this.__listScroller.getBounds();
+			var scrollWidth = (scroller && size && scroller.width > width) ?
+				scroller.width - width : 0;
+			if (this.__listHeader) {
+				this.__listHeader.setPadding(2, scrollWidth, 2, 0);
+			}
+
+			pane.fullUpdate();
+		},
+
+		/**
+		* Refreshes the selection highlight of the visible list rows
+		* (e.g. after a selection change)
+		*/
+		__listRefreshSelection : function() {
+			if (!this.__listLayer) {
+				return;
+			}
+			var decorators = this.__getListDecorators();
+			var children = this.__listLayer.getChildren();
+			for (var i = 0; i < children.length; i++) {
+				var cell = children[i];
+				if (cell.getUserData("cell.empty")) {
+					continue;
+				}
+				var model = cell.getUserData("fileBrowser2Model");
+				if (model) {
+					cell.setDecorator(this.__listSelection.indexOf(model) !== -1 ?
+						decorators.selected : decorators.normal);
+				}
+			}
+		},
+
+		/**
+		* Formats a byte count into a human readable size ("B" to "TB")
+		* @param bytes {Number} size in bytes
+		* @return {String} readable size
+		*/
+		__formatBytes : function(bytes) {
+			var units = [ "B", "KB", "MB", "GB", "TB" ];
+			var size = bytes;
+			var i = 0;
+			while (size >= 1024 && i < units.length - 1) {
+				size /= 1024;
+				i++;
+			}
+			return (i === 0 ? Math.round(size) : size.toFixed(1)) + " " + units[i];
+		},
+
+		/**
+		* Updates the selection-summary chip floating at the bottom right
+		* of the active view (list or icons) : the number of selected
+		* files / folders and their total size. Only shown when at least
+		* one item is selected in that view. Folder nodes carry no usable
+		* content size (their size field is just the directory entry), so
+		* the total only sums file sizes.
+		*/
+		__updateSelectionOverlay : function() {
+			var isList = this.__displayType === "list";
+			var overlay = isList ? this.__listSelectionOverlay :
+				this.__iconSelectionOverlay;
+			if (!overlay) {
+				return;
+			}
+			var selection = isList ? this.__listSelection :
+				this.__iconSelection;
+			if (!selection || !selection.length) {
+				overlay.exclude();
+				return;
+			}
+			var files = 0;
+			var folders = 0;
+			var bytes = 0;
+			for (var i = 0; i < selection.length; i++) {
+				var node = selection[i];
+				if (node.getChildren) {
+					folders++;
+				} else {
+					files++;
+					bytes += node.getSize ? node.getSize() : 0;
+				}
+			}
+			var parts = [];
+			if (files) {
+				parts.push(files + (files === 1 ? " file" : " files"));
+			}
+			if (folders) {
+				parts.push(folders + (folders === 1 ? " folder" : " folders"));
+			}
+			var text = parts.join(", ") + " selected";
+			if (files > 0) {
+				text += " \u00b7 " + this.__formatBytes(bytes);
+			}
+			overlay.setValue(text);
+			overlay.show();
+		},
+
+		/**
+		* Selects the file clicked in the list view. Plain click selects
+		* only the clicked file, ctrl+click toggles it, shift+click selects
+		* the whole range between the anchor and the clicked row,
+		* ctrl+shift+click merges that range into the current selection
+		* (GNOME Files behavior, same as the icon view).
+		* @param e {qx.ui.virtual.core.CellEvent} cell tap event
+		*/
+		__onListTap : function(e) {
+			var files = this.__getCurrentFiles();
+			var index = e.getRow();
+			var model = files[index];
+			if (!model) {
+				this.__listSelection = [];
+				this.__listSelectionAnchor = null;
+			} else if (e.isShiftPressed()) {
+				// grow the selection from the anchor to the clicked row
+				var anchor = this.__listSelectionAnchor;
+				var anchorIndex = anchor ? files.indexOf(anchor) : -1;
+				if (!anchor || anchorIndex < 0) {
+					this.__listSelection = [model];
+					this.__listSelectionAnchor = model;
+				} else {
+					var range = files.slice(
+						Math.min(anchorIndex, index),
+						Math.max(anchorIndex, index) + 1);
+					if (e.isCtrlOrCommandPressed()) {
+						// ctrl+shift : add the range to the selection
+						var merged = this.__listSelection.concat();
+						range.forEach(function (m) {
+							if (merged.indexOf(m) === -1) {
+								merged.push(m);
+							}
+						}, this);
+						this.__listSelection = merged;
+					} else {
+						this.__listSelection = range;
+					}
+					// the anchor stays put so repeated shift clicks keep
+					// extending from the same reference item
+				}
+			} else if (e.isCtrlOrCommandPressed()) {
+				var idx = this.__listSelection.indexOf(model);
+				if (idx >= 0) {
+					this.__listSelection.splice(idx, 1);
+				} else {
+					this.__listSelection.push(model);
+				}
+				// a ctrl click re-anchors the next shift range
+				this.__listSelectionAnchor = model;
+			} else {
+				this.__listSelection = [model];
+				this.__listSelectionAnchor = model;
+			}
+			this.__listRefreshSelection();
+			this.__updateSelectionOverlay();
+			this.fireDataEvent("changeSelection",
+				new qx.data.Array(this.getSelectedFiles()));
+		},
+
+		/**
+		* Opens the file / enters the directory double-clicked in the list
+		* view
+		* @param e {qx.ui.virtual.core.CellEvent} cell double tap event
+		*/
+		__onListDbltap : function(e) {
+			var model = this.__listModelAt(e.getRow());
+			if (!model) {
+				return;
+			}
+			if (model.getChildren) {
+				this.updateRoot(model.getFullName());
+			} else if (this.__fileHandler) {
+				this.__fileHandler(model.getFullName());
+			}
+		},
+
+		/**
+		* Opens the context menu on a list row
+		* @param e {qx.ui.virtual.core.CellEvent} cell context menu event
+		*/
+		__onListContextmenu : function(e) {
+			var model = this.__listModelAt(e.getRow());
+			if (model) {
+				this.__listSelection = [model];
+				this.__listSelectionAnchor = model;
+				this.__listRefreshSelection();
+				this.__updateSelectionOverlay();
+				this.fireDataEvent("changeSelection",
+					new qx.data.Array(this.getSelectedFiles()));
+			}
+			// enable/disable "open in new window" for the clicked item even
+			// when the menu is already open (no "appear" event to rely on)
+			this.__updateOpenInNewWindowButton();
+			this.__ensureActionsMenu();
+			if (this.__contextMenu) {
+				this.__contextMenu.openAtPoint({
+					left : e.getDocumentLeft(),
+					top : e.getDocumentTop()
+				});
+			}
+		},
+
+		/**
+		* Fired when a drag starts on a list row
+		* @param e {qx.event.type.Drag} drag event
+		* @param model {Object} the dragged file model
+		*/
+		__onListCellDragstart : function(e, model) {
+			e.addAction("move");
+			e.addType("fileBrowser");
+			e.addType("file");
+			var selection = this.getSelectedFiles();
+			var dragged = model.getFullName();
+			if (_.indexOf(selection, dragged) < 0) {
+				selection = [dragged];
+			}
+			this.__draggedNodes = selection;
+		},
+
+		// ------------------------------------------------------------------
+		// toolbar
+		// ------------------------------------------------------------------
+		__toolBar : null,
+		__upButton : null,
+		__refreshButton : null,
+		__iconToggle : null,
+		__listToggle : null,
+		__pathLabel : null,
+
+		/**
+		* Creates the toolbar : a GNOME-Files-like header bar with the
+		* navigation on the left, the current directory right next to it and
+		* the icon/list view switcher at the right end.
+		*/
+		__createToolBar : function() {
+			var toolbar = this.__toolBar = new qx.ui.toolbar.ToolBar();
+			// flat header bar with a bottom border, like the GNOME Files
+			// header bar (matches the "Places" sidebar styling)
+			toolbar.set({
+				backgroundColor : "#f2f1ef",
+				decorator : new qx.ui.decoration.Decorator().set({
+					widthBottom : 1,
+					style : "solid",
+					color : "#d5d4d2"
+				})
+			});
+
+			// navigation : go to the parent directory
+			this.__upButton = new qx.ui.toolbar.Button("Up", "icon/22/actions/go-up.png");
+			this.__upButton.setToolTipText("Go to the parent directory");
+			this.__upButton.addListener("execute", this.__onIconNavigateUp, this);
+			toolbar.add(this.__upButton);
+
+			// refresh : re-read the contents of the current directory
+			this.__refreshButton = new qx.ui.toolbar.Button(null, "icon/22/actions/view-refresh.png");
+			this.__refreshButton.setToolTipText("Refresh the file and directory list");
+			this.__refreshButton.addListener("execute", this.refresh, this);
+			toolbar.add(this.__refreshButton);
+
+			// current directory, displayed next to the navigation like in
+			// GNOME Files (a small folder icon in front of the path)
+			var pathBox = new qx.ui.container.Composite();
+			pathBox.setLayout(new qx.ui.layout.HBox(4));
+			var folderIcon = new qx.ui.basic.Image("icon/22/places/folder.png");
+			folderIcon.set({width : 22, height : 22, scale : true, alignY : "middle"});
+			pathBox.add(folderIcon);
+			this.__pathLabel = new qx.ui.basic.Label();
+			this.__pathLabel.set({font : "bold", alignY : "middle"});
+			pathBox.add(this.__pathLabel);
+			toolbar.add(pathBox);
+
+			// pushes the view switcher to the right end of the header bar
+			toolbar.addSpacer();
+
+			this.__iconToggle = new qx.ui.toolbar.RadioButton("Icon");
+			this.__iconToggle.setToolTipText("Display the files as icons");
+			this.__listToggle = new qx.ui.toolbar.RadioButton("List");
+			this.__listToggle.setToolTipText("Display the files as a list");
+
+			// note: the RadioGroup constructor expects varargs (one item per
+			// argument), not an array of items
+			var radioGroup = new qx.ui.form.RadioGroup(
+				this.__iconToggle, this.__listToggle
+			);
+			// note : "changeSelection" data is a plain array with the newly
+			// selected item at index 0 (not a qx.data.Array)
+			radioGroup.addListener("changeSelection", function (e) {
+				var data = e.getData();
+				if (!data || !data.length) {
+					return;
+				}
+				var selected = data[0];
+				if (selected === this.__iconToggle && this.__displayType !== "icon") {
+					this.__setView("icon");
+				} else if (selected === this.__listToggle && this.__displayType !== "list") {
+					this.__setView("list");
+				}
+			}, this);
+
+			toolbar.add(this.__iconToggle);
+			toolbar.add(this.__listToggle);
+
+			this.add(toolbar);
+		},
+
+		/**
+		* Returns the toolbar (allows to hide it when embedding the widget)
+		* @return {qx.ui.toolbar.ToolBar} the toolbar
+		*/
+		getToolBar : function() {
+			return this.__toolBar;
+		},
+
+		/**
+		* Sets the display type
+		* @param type {String} "icon" or "list"
+		*/
+		setDisplayType : function(type) {
+			this.__setView(type === "list" ? "list" : "icon");
+		},
+
+		/**
+		* Returns the current display type
+		* @return {String} "icon" or "list"
+		*/
+		getDisplayType : function() {
+			return this.__displayType;
+		},
+
+		/**
+		* Sets the display type and updates the layout
+		* @param view {String} "icon" or "list"
+		*/
+		__setView : function(view) {
+			this.__displayType = view === "list" ? "list" : "icon";
+			if (this.__displayType === "list") {
+				this.__stack.setSelection([this.__listView]);
+				if (this.__listToggle) this.__listToggle.setValue(true);
+				this.__updateListLayout();
+			} else {
+				this.__stack.setSelection([this.__iconScrollerPane]);
+				if (this.__iconToggle) this.__iconToggle.setValue(true);
+				this.__updateIconLayout();
+			}
+			this.__updateSelectionOverlay();
+			this.__updateNavigation();
+		},
+
+		/**
+		* Updates the navigation state (up button, path label) and the
+		* "Places" sidebar highlight (current directory)
+		*/
+		__updateNavigation : function() {
+			if (this.__pathLabel) {
+				this.__pathLabel.setValue(this.__baseDir || "");
+			}
+			if (this.__upButton) {
+				var parent = desk.FileSystem
+					.getFileDirectory(this.__baseDir || "").replace(/\/+$/, "");
+				this.__upButton.setEnabled(parent !== "" && parent !== this.__baseDir);
+			}
+			// highlight the current place in the sidebar
+			if (this.__sidebarRows && this.__placeDecorators) {
+				for (var dir in this.__sidebarRows) {
+					this.__sidebarRows[dir].setDecorator(
+						dir === this.__baseDir ?
+							this.__placeDecorators.selected :
+							this.__placeDecorators.normal);
+				}
+			}
+		},
+
+		// ------------------------------------------------------------------
+		// from desk.FileBrowser (unchanged, adapted to both display types)
+		// ------------------------------------------------------------------
+
+		/**
+		* Creates the filter bar. In standalone windows it is stuck at the
+		* bottom of the window, under the icon grid (and the list), so that
+		* it stays visible while the view scrolls. The filter applies to
+		* folders as well as files, in both display types (see
+		* {@link #__getCurrentFiles}).
+		*/
+		__createFilter : function () {
+			// create the filter bar
+			var filterBox = this.__filterBox = new qx.ui.container.Composite();
+			filterBox.set({
+				layout : new qx.ui.layout.HBox(8),
+				padding : [4, 8],
+				backgroundColor : "#f7f6f5",
+				decorator : new qx.ui.decoration.Decorator().set({
+					widthTop : 1,
+					style : "solid",
+					color : "#d5d4d2"
+				})
+			});
+			// magnifier icon + "Filter" label, like the GNOME search entry
+			filterBox.add(new qx.ui.basic.Image("icon/16/actions/system-search.png"));
+			var filterText = new qx.ui.basic.Label("Filter :");
+			filterText.set({alignY : "middle"});
+			filterBox.add(filterText);
+			var filterField = new qx.ui.form.TextField();
+			filterField.setValue("");
+			filterField.addListener("input", this.__applyFilter, this);
+			filterBox.add(filterField, {flex:1});
+			this.__filterField = filterField;
+
+			var resetButton = new qx.ui.form.Button("Reset filter");
+			resetButton.setAllowGrowY(false);
+			resetButton.addListener("execute",function(e){
+				filterField.setValue("");
+				this.__applyFilter();
+			}, this);
+
+			filterBox.add(resetButton);
+		},
+
+		/**
+		* Re-applies the filter to both display types
+		*/
+		__applyFilter : function () {
+			this.__updateIconLayout();
+			this.__updateListLayout();
+		},
+
+		/**
+		* Opens the currently selected file / directory (used by the
+		* "Open" entry of the context menu)
+		*/
+		__openSelected : function () {
+			var model = this.__getSelectedModel();
+			if (!model) {
+				return;
+			}
+			if (model.getChildren) {
+				this.updateRoot(model.getFullName());
+			} else if (this.__fileHandler) {
+				this.__fileHandler(model.getFullName());
+			}
+		},
+
+		/**
+		* Fired whenever a file drag ends
+		* @param e {qx.event.type.Drag}
+		*/
+		__onDragEnd : function(e) {
+			this.__draggedNodes = null;
+		},
+
+		/**
+		* Walks up the widget hierarchy to find the file model behind a widget
+		* (either an icon cell or a list row)
+		* @param widget {qx.ui.core.Widget} the widget to inspect
+		* @return {Object|null} the file model, or null
+		*/
+		__getModelFromWidget : function(widget) {
+			while (widget) {
+				if (widget.getUserData) {
+					var model = widget.getUserData("fileBrowser2Model");
+					if (model) {
+						return model;
+					}
+				}
+				widget = widget.getLayoutParent ? widget.getLayoutParent() : null;
+			}
+			return null;
+		},
+
+		/**
+		* Fired at each drop (both display types)
+		* @param e {qx.event.type.Drop}
+		*/
+		__onDrop : function (e) {
+			if (!e.supportsType('fileBrowser')) {
+				return;
+			}
+
+			var browser = e.getData('fileBrowser');
+			if (browser === this) {
+				return;
+			}
+
+			var source = null;
+			var dragTarget = e.getDragTarget();
+			if (dragTarget) {
+				var dragModel = this.__getModelFromWidget(dragTarget);
+				if (dragModel) {
+					source = dragModel.getFullName();
+				}
+			}
+			if (source === null) {
+				var fallback = browser.getSelectedFiles()[0];
+				if (fallback) {
+					source = fallback;
+				}
+			}
+			if (source === null) {
+				return;
+			}
+
+			var selection = browser.getSelectedFiles();
+			var files;
+			if (_.indexOf(selection, source) >= 0) {
+				files = selection;
+			} else {
+				files = [source];
+			}
+
+			var targetModel = this.__getModelFromWidget(e.getOriginalTarget());
+			var destination = targetModel ? targetModel.getFullName() : this.__baseDir;
+			if (targetModel && !targetModel.getChildren) {
+				destination = desk.FileSystem.getFileDirectory(destination);
+			}
+
+			// ask whether to copy or move the dropped files, then ask for
+			// confirmation before executing. qxl.dialog is asynchronous, so
+			// the actual copy/move happens in the dialog callbacks.
+			var that = this;
+			qxl.dialog.Dialog.select(
+				'Copy or move the dropped file(s)?',
+				[ { label : 'Copy', value : 'copy' },
+				  { label : 'Move', value : 'move' } ],
+				function (action) {
+					if (!action) {
+						return; // dialog cancelled
+					}
+					var count = files.length;
+					qxl.dialog.Dialog.confirm(
+						'Are you sure you want to ' + action + ' ' + count +
+							(count === 1 ? ' file to:\n' : ' files to:\n') + destination,
+						function (ok) {
+							if (ok !== true) {
+								return; // answered "no" or cancelled
+							}
+							async.each(files, function (file, callback) {
+								desk.Actions.execute({
+									action : action,
+									source : file,
+									destination : destination,
+									recursive : true
+									}, callback);
+								}, function (err) {
+									var directories = files.map(function (file) {
+										return desk.FileSystem.getFileDirectory(file);
+									});
+									directories.push(destination);
+									that.__updateDirectories(directories);
+							});
+						},
+						that,
+						'Copy or move'
+					);
+				},
+				that,
+				true,
+				'Copy or move'
+			);
+		},
+
+		// array to store all file browsers, usefull for updates
+		__fileBrowsers : [],
+
+		// defines whether the file browser is a standalone one
+		// i.e. whether it needs to create a window
+		__standAlone : false,
+
+		// the window containing the widget when in standalone mode
+		__window : null,
+		__fileHandler : null,
+		__baseDir : null,
+		__root : null,
+		__rootId : null,
+		__filterField : null,
+		__filterBox : null,
+		__actionButton : null,
+		__openInNewWindowButton : null,
+		__contextMenu : null,
+		__actionsMenuBuilt : false,
+		__stack : null,
+		__displayType : "icon",
+
+		// "Places" sidebar state : rows by directory name, and the
+		// normal / hover / selected decorators used to highlight them
+		__sidebarRows : null,
+		__placeDecorators : null,
+
+		__actionNames : null,
+		__actionCallbacks : null,
+
+		/**
+		* Creates the "Places" sidebar displayed on the left of the window,
+		* like the GNOME Files sidebar. Each listed data directory is a row
+		* that can be clicked to navigate, middle-clicked to open in a new
+		* window, and right-clicked for an "open in new window" action.
+		* @return {qx.ui.container.Composite}
+		*/
+		__getShortcutsContainer : function() {
+			var settings = desk.Actions.getInstance().getSettings();
+			var dataDirs = settings.dataDirs;
+			var permissions = settings.permissions;
+			var dirs = Object.keys(dataDirs);
+			dirs.sort(this.__caseInsensitiveSort);
+			var hiddenDirs = [];
+
+			if (!this.__placeDecorators) {
+				this.__placeDecorators = {
+					normal : new qx.ui.decoration.Decorator().set({
+						width : 2,
+						style : "solid",
+						color : "rgba(0,0,0,0)",
+						backgroundColor : "rgba(0,0,0,0)"
+					}),
+					hover : new qx.ui.decoration.Decorator().set({
+						width : 2,
+						style : "solid",
+						color : "rgba(0,0,0,0)",
+						backgroundColor : "#e8e6e3"
+					}),
+					selected : new qx.ui.decoration.Decorator().set({
+						width : 2,
+						style : "solid",
+						color : "#4a74b8",
+						backgroundColor : "#d6e2f3"
+					})
+				};
+			}
+
+			var sidebar = new qx.ui.container.Composite();
+			sidebar.set({
+				layout : new qx.ui.layout.VBox(0),
+				width : 180,
+				backgroundColor : "#f2f1ef",
+				decorator : new qx.ui.decoration.Decorator().set({
+					widthRight : 1,
+					style : "solid",
+					color : "#d5d4d2"
+				})
+			});
+
+			// "Places" header
+			var header = new qx.ui.basic.Label("Places");
+			header.set({
+				font : "bold",
+				padding : [12, 12, 8, 12],
+				textColor : "#555555"
+			});
+			sidebar.add(header);
+
+			// scrollable list of the places
+			var list = new qx.ui.container.Composite();
+			list.setLayout(new qx.ui.layout.VBox(2));
+			var scroll = new qx.ui.container.Scroll(list);
+			sidebar.add(scroll, {flex : 1});
+
+			dirs.forEach(function (dir) {
+				var dirSettings = dataDirs[dir];
+				if ((dirSettings.listed != undefined) && !dirSettings.listed)
+					return;
+				if ((dir === "cache") || (dir === "application") ||
+					((permissions === 0) && (dir === "actions")) ||
+					dirSettings.hidden) {
+					hiddenDirs.push(dir);
+					return;
+				}
+				list.add(this.__createPlaceRow(dir));
+			}, this);
+
+			// hidden places are grouped in a "More\u2026" menu at the bottom
+			if (hiddenDirs.length) {
+				var menu = new qx.ui.menu.Menu();
+				hiddenDirs.forEach(function (dir) {
+					var item = new qx.ui.menu.Button(dir);
+					item.addListener("click", function (e) {
+						if (e.isMiddlePressed()) {
+							var browser = new desk.FileBrowser2(dir, true);
+							browser.getWindow().center();
+						} else {
+							this.updateRoot(dir);
+						}
+					}, this);
+					// right-click : list an "open in new window" entry. The
+					// framework displays the context menu of a menu button on
+					// right-click instead of the native browser menu.
+					var contextMenu = new qx.ui.menu.Menu();
+					var openButton = new qx.ui.menu.Button("open in new window");
+					openButton.addListener("execute", function () {
+						var browser = new desk.FileBrowser2(dir, true);
+						browser.getWindow().center();
+					});
+					contextMenu.add(openButton);
+					item.setContextMenu(contextMenu);
+					menu.add(item);
+				}, this);
+				var moreButton = new qx.ui.form.MenuButton("More\u2026", null, menu);
+				moreButton.set({margin : [4, 8]});
+				sidebar.add(moreButton);
+			}
+
+			return sidebar;
+		},
+
+		/**
+		* Creates a row of the "Places" sidebar for the given directory :
+		* a 22px icon and the directory name, with navigation (click),
+		* "open in new window" (middle click / context menu) and a hover
+		* highlight.
+		* @param dir {String} directory the row navigates to
+		* @return {qx.ui.container.Composite} the row widget
+		*/
+		__createPlaceRow : function(dir) {
+			var row = new qx.ui.container.Composite();
+			row.set({
+				layout : new qx.ui.layout.HBox(8),
+				decorator : this.__placeDecorators.normal,
+				padding : 4,
+				cursor : "pointer",
+				allowGrowY : false
+			});
+
+			var icon = new qx.ui.basic.Image(
+				dir === "home" ? "icon/22/places/user-home.png"
+				               : "icon/22/places/folder.png");
+			icon.set({width : 22, height : 22, scale : true, alignY : "middle"});
+			var label = new qx.ui.basic.Label(dir);
+			label.set({alignY : "middle"});
+			row.add(icon);
+			row.add(label);
+			row.setUserData("placeDir", dir);
+
+			row.addListener("click", function (e) {
+				if (e.isMiddlePressed()) {
+					var browser = new desk.FileBrowser2(dir, true);
+					browser.getWindow().center();
+				} else {
+					this.updateRoot(dir);
+				}
+			}, this);
+
+			row.addListener("mouseover", function () {
+				if (dir !== this.__baseDir) {
+					row.setDecorator(this.__placeDecorators.hover);
+				}
+			}, this);
+			row.addListener("mouseout", function () {
+				row.setDecorator(dir === this.__baseDir ?
+					this.__placeDecorators.selected : this.__placeDecorators.normal);
+			}, this);
+
+			var menu = new qx.ui.menu.Menu();
+			var openButton = new qx.ui.menu.Button("open in new window");
+			openButton.addListener("execute", function () {
+				var browser = new desk.FileBrowser2(dir, true);
+				browser.getWindow().center();
+			});
+			menu.add(openButton);
+			row.setContextMenu(menu);
+
+			if (!this.__sidebarRows) {
+				this.__sidebarRows = {};
+			}
+			this.__sidebarRows[dir] = row;
+			return row;
+		},
+
+		/** Returns the window containing the container in standalone mode
+		* @return {qx.ui.window.Window} the file browser window
+		*/
+		getWindow : function() {
+			return this.__window;
+		},
+
+		/**
+		* Returns the field used to filter files
+		* @return {qx.ui.form.TextField} the filter field
+		*/
+		getFileFilter : function() {
+			return this.__filterField;
+		},
+
+		/**
+		* returns the directory for the given file, session type and Id
+		* @param file {String} file
+		* @param sessionType {String} type of session
+		* @param sessionId {Int} Id for the session
+		* @return {String} session directory
+		*/
+		getSessionDirectory : function (file,sessionType,sessionId) {
+			return file + "." + sessionType + "."+sessionId;
+		},
+
+		/**
+		* Updates/changes the root
+		* @param newRoot {String} new root
+		*/
+		updateRoot : function (newRoot) {
+			this.__baseDir = newRoot || this.__baseDir;
+
+			this.__root = qx.data.marshal.Json.createModel({
+				name: this.__baseDir,
+				fullName : this.__baseDir,
+				children: []
+			}, true);
+
+			if (this.__window) {
+				this.__window.setCaption(newRoot);
+			}
+			this.__iconSelection = [];
+			this.__iconSelectionAnchor = null;
+			this.__listSelection = [];
+			this.__listSelectionAnchor = null;
+
+			this.__updateNavigation();
+
+			// show an empty view while the contents are being read
+			this.__updateIconLayout();
+			this.__updateListLayout();
+			this.__updateSelectionOverlay();
+
+			// load the contents of the new root directory
+			this.__expandDirectoryListing(this.__root);
+		},
+
+		/**
+		* Re-reads the contents of the current directory (both display
+		* types). Useful after files/directories changed on the server.
+		*/
+		refresh : function () {
+			if (this.__baseDir) {
+				this.updateRoot(this.__baseDir);
+			}
+		},
+
+		/**
+		* Handles file double-click
+		* @param file {String} file to handle
+		*/
+		__defaultFileHandler : function (file) {
+			var extension = desk.FileSystem.getFileExtension(file);
+			switch (extension)
+			{
+			case 'js':
+				if (desk.Actions.getInstance().getSettings().permissions) {
+					desk.FileSystem.executeScript(file);
+				} else {
+					desk.Ace.TabbedEditor.open(file);
+				}
+				break;
+			case 'log':
+			case 'txt':
+			case 'md':
+			case 'yaml':
+			case 'yml':
+			case 'c':
+			case 'cpp':
+			case 'cxx':
+			case 'h':
+			case 'py':
+			case 'css':
+			case 'ini':
+			case 'sh':
+			case 'toml':
+			case 'cfg':
+			case 'conf':
+			case 'env':
+			case 'csv':
+			case 'err':
+				desk.Ace.TabbedEditor.open(file);
+				break;
+			case "vtk":
+			case "vtp":
+			case "ply":
+			case "obj":
+			case "stl":
+			case "ctm":
+			case "off":
+				new desk.THREE.Viewer(file);
+				break;
+			case "xml":
+				desk.FileSystem.readFile(file, function (error, xmlDoc) {
+					xmlDoc = (new DOMParser()).parseFromString(xmlDoc, "text/xml")
+					if (xmlDoc.getElementsByTagName("mesh").length !== 0) {
+						new desk.THREE.Viewer(file);
+					} else {
+						qxl.dialog.Dialog.error('xml file of unknown type!',
+							null, null, 'Error');
+					}
+				});
+				break;
+			case "gz" :
+				if ( file.split( "." ).slice( -2 ).join( "." ) !== "nii.gz" ) break;
+			case "png":
+			case "jpg":
+			case "bmp":
+			case "mha":
+			case "mhd":
+			case "nii":
+			case "hdr":
+			case "tif":
+				new desk.MPR.Viewer(file);
+				break;
+			case "vol":
+				if (desk.Actions.getInstance().getAction("vol_slice") != null) {
+					new desk.MPR.Viewer(file);
+				} else {
+					console.log("vol_slice action does not exist. Skipping this filetype handler.")
+				}
+				break;
+			case "json":
+				desk.FileSystem.readFile(file, function (error, content) {
+					try {
+						var parsed = JSON.parse(content);
+						if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.action !== undefined) {
+							desk.Action.CREATEFROMFILE(file);
+						} else {
+							desk.Ace.TabbedEditor.open(file);
+						}
+					} catch (e) {
+						desk.Ace.TabbedEditor.open(file);
+					}
+				});
+				break;
+			default:
+				qxl.dialog.Dialog.warning(
+					"no file handler exists for extension "+extension,
+					null, null, 'No file handler');
+				break;
+			}
+		},
+
+		/**
+		* Launches Out-of-core volume visualization
+		* @param node {Object} file node
+		*/
+		__OOCViewAction : function (node) {
+			if (!node.getChildren) {
+				new desk.MPR.Viewer(node.getFullName(), {
+					ooc : true,
+					format : 0,
+					nbOrientations : 1
+					});
+			} else {
+				qxl.dialog.Dialog.warning("Cannot view a directory!",
+					null, null, 'Cannot view a directory');
+			}
+		},
+
+		/**
+		* Launches the file download
+		* @param node {Object} file node
+		*/
+		__downloadAction : function (node) {
+			if (!node.getChildren) {
+				desk.FileSystem.downloadFile( node.getFullName() );
+            } else {
+				qxl.dialog.Dialog.warning("Cannot download a directory!",
+					null, null, 'Cannot download a directory');
+			}
+		},
+
+		/**
+		* Launches an uploader
+		* @param node {Object} file node
+		*/
+		__uploadAction : function (node) {
+			node = node || this.__root;
+			var dir = node.getFullName();
+			if (!node.getChildren) {
+				dir = desk.FileSystem.getFileDirectory(dir);
+				node = this.__getFileNode(dir);
+			}
+			var uploader = new desk.Uploader(dir);
+			uploader.addListener("upload",
+				_.throttle(function () {
+					this.__expandDirectoryListing(node);
+				}.bind(this), 2000)
+			);
+		},
+
+		/**
+		* Creates a directory
+		* @param node {Object} file node
+		*/
+		__newDirectoryAction : function (node) {
+			var dir = node.getFullName();
+			if (!node.getChildren) {
+				dir = desk.FileSystem.getFileDirectory(dir);
+			}
+			qxl.dialog.Dialog.prompt('Name of the directory to create',
+				function (newDir) {
+					if (!newDir) return;
+					desk.Actions.execute({
+						"action" : "create_directory",
+						"directory" : dir + '/' + newDir},
+						function () {
+							this.updateDirectory(dir);
+					}, this);
+				}, this, 'new_dir', 'New directory');
+		},
+
+		/**
+		* Deletes a file/directory
+		* @param node {Object} file node
+		*/
+		__deleteAction : function (node) {
+			var nodes = this.__getSelectedModels();
+			var message = 'Are you shure you want to delete those files/directories? \n';
+			var dirs = nodes.map(function (node) {
+				var file = node.getFullName();
+				message +=  file + '\n';
+				return desk.FileSystem.getFileDirectory(file);
+			}, this);
+			qxl.dialog.Dialog.confirm(message,
+				function (ok) {
+					if (ok !== true) return;
+					async.each(nodes, function (node, callback) {
+						desk.Actions.execute({
+							action : node.getChildren ? 'delete_directory' : 'delete_file',
+							file_name : node.getFullName(),
+							directory : node.getFullName()},
+							callback
+						);
+					}, function (err) {
+						this.__updateDirectories(dirs);
+					}.bind(this));
+				}, this, 'Delete');
+		},
+
+		/**
+		* Renames file/directory
+		* @param node {Object} file node
+		*/
+		__renameAction : function (node) {
+			var file = node.getFullName();
+			qxl.dialog.Dialog.prompt('enter new file name : ',
+				function (newFile) {
+					if (newFile === null) {
+						return;
+					}
+					var dir = desk.FileSystem.getFileDirectory(file);
+					desk.Actions.execute({
+							action : "move",
+							source : file,
+							destination : dir + newFile
+						},
+						function () {
+							this.updateDirectory(dir);
+					}, this);
+				}, this, desk.FileSystem.getFileName(file), 'Rename');
+		},
+
+		/**
+		* Creates a new file
+		* @param node {Object} file node
+		*/
+		__newFileAction : function (node) {
+			var dir = node.getFullName();
+			if (!node.getChildren) {
+				dir = desk.FileSystem.getFileDirectory(dir);
+			}
+			qxl.dialog.Dialog.prompt('enter new file name : ',
+				function (baseName) {
+					if (baseName !== null) {
+						desk.FileSystem.writeFile(dir + '/' + baseName, '',
+						function () {
+							this.updateDirectory(dir);
+						}.bind(this));
+					}
+				}, this, "newFile", 'New file');
+		},
+
+		/**
+		* Launches the text editor on the file
+		* @param node {Object} file node
+		*/
+		__viewEditAction : function (node) {
+			if (!node.getChildren) {
+				desk.Ace.TabbedEditor.open(node.getFullName());;
+			}
+		},
+
+		/**
+		* Creates he default menu
+		*/
+		__createDefaultStaticActions : function () {
+			var menu = new qx.ui.menu.Menu();
+			this.__contextMenu = menu;
+
+			var hideButton = new qx.ui.menu.CheckBox("Show hidden files");
+			hideButton.setBlockToolTip(false);
+			hideButton.setToolTipText("Enable this to see hidden files");
+			hideButton.addListener("changeValue", function (event) {
+				this.__displayHiddenFiles = event.getData();
+				this.__updateIconLayout();
+				this.__updateListLayout();
+			}, this);
+			menu.add(hideButton);
+
+			// the default "open" button
+			var openButton = new qx.ui.menu.Button("Open");
+			openButton.addListener("execute", this.__openSelected, this);
+
+			menu.addSeparator();
+			menu.add(openButton);
+
+			// "open directory in a new window" : only makes sense (and is
+			// only enabled) when a folder is selected
+			this.__openInNewWindowButton =
+				new qx.ui.menu.Button("open in new window");
+			this.__openInNewWindowButton.addListener("execute", function () {
+				var node = this.__getSelectedModel();
+				if (node && node.getChildren) {
+					var browser = new desk.FileBrowser2(
+						node.getFullName(), true);
+					browser.getWindow().center();
+				}
+			}, this);
+			// refresh its enabled state each time the menu is displayed
+			menu.addListener("appear", this.__updateOpenInNewWindowButton, this);
+			menu.add(this.__openInNewWindowButton);
+			menu.addSeparator();
+
+			this.__actionButton = new qx.ui.menu.Button("Actions");
+			menu.add(this.__actionButton);
+			menu.addSeparator();
+
+			qx.util.DisposeUtil.disposeTriggeredBy(menu, this);
+
+			this.__actionListener = desk.Actions.getInstance().addListener( 'update', this.__updateActions, this);
+			this.__updateActions();
+
+			if (desk.Actions.getInstance().getSettings().permissions < 1) {
+				return;
+			}
+
+			this.addAction("OOC Volume viewer", this.__OOCViewAction, this);
+			this.addAction("download", this.__downloadAction, this);
+			this.addAction("upload", this.__uploadAction, this);
+			this.addAction("view/edit text", this.__viewEditAction, this);
+			this.addAction("new directory", this.__newDirectoryAction, this);
+			this.addAction("delete", this.__deleteAction, this);
+			this.addAction('rename', this.__renameAction, this);
+			this.addAction('new file', this.__newFileAction, this);
+			this.addAction('properties', function (node) {
+				qxl.dialog.Dialog.alert(node.getName() + " : " + node.getSize() + " bytes",
+					null, null, 'Properties');
+			});
+		},
+
+		/**
+		* Enables the "open in new window" menu entry only when the current
+		* selection is a folder. Called every time the context menu appears.
+		*/
+		__updateOpenInNewWindowButton : function () {
+			if (!this.__openInNewWindowButton) {
+				return;
+			}
+			var node = this.__getSelectedModel();
+			this.__openInNewWindowButton.setEnabled(
+				!!(node && node.getChildren));
+		},
+
+		/**
+		* updates action list : the "actions" sub menu is rebuilt lazily
+		* on the next context menu opening
+		*/
+		__updateActions : function () {
+			this.__actionsMenuBuilt = false;
+		},
+
+		/**
+		* Builds the "actions" sub menu with all available actions.
+		* Called once, the first time a context menu is opened.
+		*/
+		__ensureActionsMenu : function () {
+			if (this.__actionsMenuBuilt || !this.__actionButton) {
+				return;
+			}
+			this.__actionsMenuBuilt = true;
+			const actionMenu = new qx.ui.menu.Menu();
+			this.__actionButton.setMenu( actionMenu );
+			const actions = desk.Actions.getInstance().getSettings().actions;
+			const libs = {};
+
+			for ( let [ name, action ] of Object.entries(actions) ) {
+				if ( !libs[ action.lib ] ) libs[ action.lib ] = [];
+				libs[ action.lib ].push( name );
+			}
+
+			for ( let lib of Object.keys( libs ).sort( this.__caseInsensitiveSort ) ) {
+				const menu = new qx.ui.menu.Menu();
+				const menubutton = new qx.ui.menu.Button( lib, null, null, menu );
+				for ( let name of libs[ lib ].sort( this.__caseInsensitiveSort ) ) {
+					if ( actions[ name ].alias == name ) continue;
+					const button = new qx.ui.menu.Button( name );
+					const description = actions[ name ].description;
+					if ( description ) {
+						button.setBlockToolTip( false );
+						button.setToolTipText( description );
+					}
+					button.addListener( "execute", this.__launch, this );
+					menu.add( button );
+				}
+				actionMenu.add( menubutton );
+			}
+		},
+
+		/**
+		* fired when an action is launched via the action menu
+		* @param e {qx.event.type.Event} button event
+		*/
+		__launch : function (e) {
+			var name = e.getTarget().getLabel();
+			var action = new desk.Action(name, {standalone : true});
+			_.some(desk.Actions.getInstance().getSettings().actions[name].parameters, function (param) {
+				if ((param.type !== "file") && (param.type !== "directory")) {
+					return false;
+				}
+				var parameters = {};
+				parameters[param.name] = this.getSelectedFiles()[0];
+				action.setParameters(parameters);
+				return true;
+			}.bind(this));
+			action.setOutputDirectory("actions/");
+		},
+
+		/**
+		* Adds a new action in context menu
+		* @param actionName {String} : label for the action
+		* @param callback {Function} : callback for the action
+		* @param context {Object} : optional context for the callback
+		*/
+		addAction : function (actionName, callback, context) {
+			if (this.__actionNames.indexOf(actionName) == -1) {
+				this.__actionNames.push(actionName);
+			} else {
+				console.log ('Warning : action "' + actionName + '" already exists, is overwritten!');
+			}
+
+			this.__actionCallbacks[actionName] = callback;
+
+			var button = new qx.ui.menu.Button(actionName);
+			button.setUserData("fileBrowser", this);
+			button.setUserData("actionName", actionName);
+			button.addListener("execute", function (e) {
+				var fileBrowser = button.getUserData("fileBrowser");
+				var actionName = button.getUserData("actionName");
+				var node = fileBrowser.__getSelectedModel();
+				fileBrowser.__actionCallbacks[actionName].call(context, node);
+			}, this);
+			this.__contextMenu.add(button);
+		},
+
+		/**
+		* Changes the callback when a double click is performed
+		* @param callback {Function} callback when a file is double clicked
+		*/
+		setFileHandler : function (callback) {
+			this.__fileHandler = callback;
+		},
+
+		/**
+		* Returns the virtual scroller of the list view
+		* @return {qx.ui.virtual.core.Scroller} the list view scroller
+		*/
+		getListView : function () {
+			return this.__listScroller;
+		},
+
+		/**
+		* Returns the virtual scroller of the icon view
+		* @return {qx.ui.virtual.core.Scroller} the icon view scroller
+		*/
+		getIconView : function () {
+			return this.__iconScroller;
+		},
+
+		__draggedNodes : null,
+
+		/**
+		* Returns an array of the models selected in the active display type
+		* @return {Array} array of file models
+		*/
+		__getSelectedModels : function () {
+			if (this.__displayType === "icon") {
+				return this.__iconSelection.slice();
+			}
+			return this.__listSelection.slice();
+		},
+
+		/**
+		* Returns the first selected model in the active display type
+		* @return {Object|null} the selected file model or null
+		*/
+		__getSelectedModel : function () {
+			var models = this.__getSelectedModels();
+			return models.length ? models[0] : null;
+		},
+
+		/**
+		* Returns an array containing currently selected files
+		* @return {Array} array of files (strings)
+		*/
+		getSelectedFiles : function () {
+			if (this.__draggedNodes) {
+				return this.__draggedNodes;
+			}
+			return this.__getSelectedModels().map(function (node) {
+				return node.getFullName();
+			});
+		},
+
+		/**
+		* Returns the base directory
+		* @return {String} base directory
+		*/
+		getRootDir : function () {
+			var baseDir = this.__baseDir + '/';
+			if (baseDir.charAt(baseDir.length - 1) === '/') {
+				baseDir = baseDir.substring(0, baseDir.length -1);
+			}
+			return baseDir;
+		},
+
+		/**
+		* Returns node matching the file string, null if it does not exist
+		* @param file {String} the file
+		* @return {Object} the file node
+		*/
+		__getFileNode : function (file) {
+			var baseDir = this.getRootDir();
+			if (file.indexOf(baseDir) !== 0) {
+				return null;
+			}
+			var inFile = file.substring(baseDir.length + 1);
+			var hierarchy = inFile.length ? inFile.split('/') : [""];
+			if (hierarchy[hierarchy.length - 1].length === 0) {
+				hierarchy.pop();
+			}
+			var node = this.__root;
+			for (var i = 0; i < hierarchy.length; i++) {
+				if (!_.find(node.getChildren().toArray(), function (child) {
+					if (child.getName() === hierarchy[i]) {
+						node = child;
+						return true;
+					}
+					return false;
+				})) {
+					return null;
+				}
+			}
+			return node;
+		},
+
+		/**
+		* Updates a directory
+		* @param file {String} directory to update
+		*/
+		updateDirectory : function (file) {
+			this.__fileBrowsers.forEach(function (browser) {
+				var nodeId = browser.__getFileNode(file);
+				if (nodeId) {
+					browser.__expandDirectoryListing(nodeId);
+				}
+			});
+		},
+
+		/**
+		* Updates directories for all matching file browsers
+		* @param files {Array} array of directories/files
+		*/
+		__updateDirectories : function (files) {
+			_.uniq(files).forEach(this.updateDirectory, this);
+		},
+
+		/**
+		* sorting function to
+		* @param a {String} first element to compare
+		* @param b {String} second element to compare
+		* @return {Boolean} returns true if a < b
+		*/
+		__caseInsensitiveSort : function (a, b) {
+			return a.toLowerCase().localeCompare(b.toLowerCase());
+		},
+
+		/**
+		* sorting function to
+		* @param a {String} first element to compare
+		* @param b {String} second element to compare
+		* @return {Boolean} returns true if a < b
+		*/
+		__caseInsensitiveSort2 : function (a, b) {
+			return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+		},
+
+		/**
+		* populates directory node with contained files
+		* @param node {Object} directory node to populate
+		*/
+		__expandDirectoryListing : function(node) {
+			var directory = node.getFullName();
+			var children = node.getChildren();
+			desk.FileSystem.readDir(directory, function (err, files) {
+				if (err) {
+					console.warn("desk.FileBrowser2 : could not read directory " + directory, err);
+					return;
+				}
+				children.removeAll();
+				files.sort(this.__caseInsensitiveSort2);
+				files.forEach(function (file) {
+					file.fullName = directory + "/" + file.name;
+					if (file.isDirectory) {
+						file.children = [];
+						file.loading = false;
+						children.push(qx.data.marshal.Json.createModel(file));
+					}
+				});
+				files.forEach(function (file) {
+					if (!file.isDirectory) {
+						file.loading = false;
+						children.push(qx.data.marshal.Json.createModel(file));
+					}
+				});
+				// update both display types : the models are read back
+				// through __getCurrentFiles (filter + hidden files applied)
+				this.__updateIconLayout();
+				this.__updateListLayout();
+			}, this);
+		}
+	}
+});
+

@@ -620,7 +620,7 @@ qx.Class.define("desk.Actions",
 
 				const button = new qx.ui.menu.Button(dir);
 				button.addListener("execute", function () {
-					new desk.FileBrowser(dir, {standalone : true});
+					new desk.FileBrowser2(dir, {standalone : true});
 				});
 				filesMenu.add(button);
 			}

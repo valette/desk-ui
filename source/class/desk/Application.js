@@ -73,7 +73,7 @@ qx.Class.define("desk.Application",
 
 			}
 
-			new desk.FileBrowser( desk.URLParameters.getParameter( "rootDir" ), { standalone : true } );
+			new desk.FileBrowser2( desk.URLParameters.getParameter( "rootDir" ), { standalone : true } );
 
 		}
 
