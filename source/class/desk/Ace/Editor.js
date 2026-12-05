@@ -230,6 +230,33 @@ qx.Class.define("desk.Ace.Editor",
 				case "json":
 					this.__text.setMode("json");
 					break;
+				case "md":
+					this.__text.setMode("markdown");
+					break;
+				case "yaml":
+				case "yml":
+					this.__text.setMode("yaml");
+					break;
+				case "css":
+					this.__text.setMode("css");
+					break;
+				case "ini":
+				case "cfg":
+				case "conf":
+					this.__text.setMode("ini");
+					break;
+				case "sh":
+					this.__text.setMode("sh");
+					break;
+				case "toml":
+					this.__text.setMode("toml");
+					break;
+				case "csv":
+					this.__text.setMode("csv");
+					break;
+				case "env":
+					this.__text.setMode("properties");
+					break;
 				case "cxx":
 				case "cpp":
 				case "h":

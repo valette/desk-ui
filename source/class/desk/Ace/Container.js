@@ -3,6 +3,8 @@
  * @asset(desk/workers/worker-javascript.js)
  * @asset(desk/workers/worker-html.js)
  * @asset(desk/workers/worker-json.js)
+ * @asset(desk/workers/worker-css.js)
+ * @asset(desk/workers/worker-yaml.js)
 */
 
 /**
@@ -24,16 +26,26 @@ qx.Class.define("desk.Ace.Container", {
 		const manager = qx.util.ResourceManager.getInstance();
 		const ace = window.ace = require('ace-builds/src-noconflict/ace');
 		require('ace-builds/src-noconflict/mode-c_cpp');
+		require('ace-builds/src-noconflict/mode-css');
+		require('ace-builds/src-noconflict/mode-csv');
 		require('ace-builds/src-noconflict/mode-html');
+		require('ace-builds/src-noconflict/mode-ini');
 		require('ace-builds/src-noconflict/mode-javascript');
 		require('ace-builds/src-noconflict/mode-json');
+		require('ace-builds/src-noconflict/mode-markdown');
+		require('ace-builds/src-noconflict/mode-properties');
 		require('ace-builds/src-noconflict/mode-python');
+		require('ace-builds/src-noconflict/mode-sh');
+		require('ace-builds/src-noconflict/mode-toml');
+		require('ace-builds/src-noconflict/mode-yaml');
 		require('ace-builds/src-noconflict/theme-eclipse');
 		require('ace-builds/src-noconflict/ext-searchbox');
 		require("ace-builds/src-noconflict/ext-language_tools");
 		ace.config.setModuleUrl( "ace/mode/javascript_worker", manager.toUri( "desk/workers/worker-javascript.js") );
 		ace.config.setModuleUrl( "ace/mode/json_worker", manager.toUri( "desk/workers/worker-json.js") );
 		ace.config.setModuleUrl( "ace/mode/html_worker", manager.toUri( "desk/workers/worker-html.js") );
+		ace.config.setModuleUrl( "ace/mode/css_worker", manager.toUri( "desk/workers/worker-css.js") );
+		ace.config.setModuleUrl( "ace/mode/yaml_worker", manager.toUri( "desk/workers/worker-yaml.js") );
 
 	},
 
