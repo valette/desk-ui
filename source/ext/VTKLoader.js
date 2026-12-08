@@ -187,6 +187,14 @@ class VTKLoader extends THREE.Loader {
 
 			geometry.userData = {pointData : data.pointData};
 
+			// Expose the scalar as a real geometry attribute (e.g. "Distance")
+			// so it can be consumed like a regular vertex attribute.
+			if (data.pointDataName) {
+
+				geometry.setAttribute( data.pointDataName, new THREE.BufferAttribute( data.pointData, 1 ) );
+
+			}
+
 		}
 
 		callback( geometry );
@@ -336,14 +344,17 @@ class VTKLoader extends THREE.Loader {
 
 			}
 
-			pattern2 = /SCALARS[\s][\x21-\x7E]+[\s]([\x21-\x7E]+)/g;
+			pattern2 = /SCALARS[\s]([\x21-\x7E]+)[\s]([\x21-\x7E]+)/g;
 			pattern2.lastIndex = pattern.lastIndex;
 			result = pattern2.exec( data );
 
-			// Honor the declared scalar precision: capture the type token from
-			// `SCALARS <name> <type>`. "double" (or "float64") keeps the full
-			// double-precision values; every other type is stored as float32.
-			var scalarType = result ? result[ 1 ] : null;
+			// Honor the declared scalar precision: capture <name> and <type>
+			// from `SCALARS <name> <type>`. "double" (or "float64") keeps the
+			// full double-precision values; every other type is stored as
+			// float32. The name is re-exposed as a geometry attribute in
+			// createModel().
+			var scalarName = result ? result[ 1 ] : null;
+			var scalarType = result ? result[ 2 ] : null;
 			var isDouble = ( scalarType === "double" || scalarType === "float64" );
 
 			pattern =/LOOKUP_TABLE[\s][\x21-\x7E]+/;
@@ -364,6 +375,7 @@ class VTKLoader extends THREE.Loader {
 			}
 
 			payload.pointData = pointData;
+			payload.pointDataName = scalarName;
 
 		}
 
