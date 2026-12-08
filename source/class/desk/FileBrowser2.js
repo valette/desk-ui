@@ -1812,7 +1812,9 @@ qx.Class.define("desk.FileBrowser2",
 				scrollbarY : "off"
 			});
 			var crumbsRow = this.__crumbsRow = new qx.ui.container.Composite();
-			crumbsRow.set({layout : new qx.ui.layout.HBox(2), height : 24, alignY : "middle"});
+			// no gap between children : the "/"-separators sit directly on
+			// the segments' padding, so the bar reads like a compact path
+			crumbsRow.set({layout : new qx.ui.layout.HBox(0), height : 24, alignY : "middle"});
 			crumbsScroll.add(crumbsRow);
 			bar.add(crumbsScroll, {flex : 1, flexShrink : true});
 
@@ -2027,16 +2029,15 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
-		* Creates the clickable separator shown between two breadcrumb
-		* segments
+		* Creates the separator shown between two breadcrumb segments
 		* @return {qx.ui.basic.Label} the separator label
 		*/
 		__createCrumbSeparator : function() {
-			var separator = new qx.ui.basic.Label("\u203A");
+			var separator = new qx.ui.basic.Label("/");
 			separator.set({
 				textColor : "#888888",
 				alignY : "middle",
-				padding : [2, 1, 2, 1]
+				padding : [2, 0, 2, 0]
 			});
 			return separator;
 		},
