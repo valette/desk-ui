@@ -11,8 +11,9 @@
  *    [Up]  [Refresh]  <current directory>       [ Icon ] [ List ]
  *
  *   - Icon display : the contents of the current directory are shown as a
- *     wrapping grid of icons (folders are entered by double-clicking them,
- *     the [Up] button goes back to the parent directory). File names are
+ *     wrapping grid of icons (folders are entered by double-clicking them
+ *     or opened in a new window with a middle ("mouse wheel") click, the
+ *     [Up] button goes back to the parent directory). File names are
  *     centered under the icons and wrap on up to four lines (a truncated
  *     name reveals the full one in a tooltip). A filter bar is stuck at the
  *     bottom of the right-hand column, under the icon grid (the "Places"
@@ -20,8 +21,15 @@
  *     files. The [Refresh] button re-reads the current directory.
  *   - List display : the contents of the current directory are shown as a
  *     flat virtual list (only the visible rows are realized), with three
- *     columns : name, size and modification date. Double-clicking a folder
- *     enters it, double-clicking a file opens it.
+ *     columns : name, size and modification date. Clicking a column header
+ *     sorts the files by that column (ascending, clicking again reverses
+ *     the order, folders always stay on top). Double-clicking a folder
+ *     enters it, middle-clicking it opens it in a new window,
+ *     double-clicking a file opens it.
+ *
+ * Both display types react the same way to a middle mouse button click on
+ * a folder : the folder opens in a new standalone file browser window, and
+ * the browser autoscroll that would normally be triggered is suppressed.
  *
  * Usage :
  *   var browser = new desk.FileBrowser2("data");        // embedded widget
@@ -215,6 +223,15 @@ qx.Class.define("desk.FileBrowser2",
 		__listRowHeight : 28,
 		__listSizeColumnWidth : 90,
 		__listDateColumnWidth : 155,
+		// list sort state : the active column key ("name", "size" or
+		// "date") and the direction. Folders are always displayed first,
+		// regardless of the direction. Clicking a column header sorts by
+		// that column, clicking the active one again toggles the order.
+		__listSortKey : "name",
+		__listSortAscending : true,
+		__listNameHeader : null,
+		__listSizeHeader : null,
+		__listDateHeader : null,
 		// the scrollers are wrapped in canvases so the selection-summary
 		// chip can float over the bottom right corner of the active view
 		__listScrollerPane : null,
@@ -305,6 +322,20 @@ qx.Class.define("desk.FileBrowser2",
 			pane.addListener("cellDbltap", this.__onIconDbltap, this);
 			pane.addListener("cellContextmenu", this.__onIconContextmenu, this);
 			pane.addListener("resize", this.__updateIconLayout, this);
+			// middle click ("mouse wheel click") : qooxdoo only synthesizes
+			// tap gestures for the primary button, so a middle click never
+			// reaches cellTap ; this "click" listener (qooxdoo re-fires
+			// auxclick as click for the middle button) opens the folder in
+			// a new window instead
+			pane.addListener("click", function (e) {
+				this.__onCellMiddleClick(e, "icon");
+			}, this);
+			// keep the middle button from starting the browser autoscroll
+			pane.addListener("mousedown", function (e) {
+				if (e.isMiddlePressed()) {
+					e.preventDefault();
+				}
+			});
 			this.__iconScroller.addListener("appear", this.__updateIconLayout, this);
 			this.__accelerateWheelScroll(this.__iconScroller);
 
@@ -659,6 +690,10 @@ qx.Class.define("desk.FileBrowser2",
 					result.push(node);
 				}
 			}, this);
+			// apply the current sort (name / size / date, ascending or
+			// descending, folders always first) : both display types read
+			// their data through this method, so they stay consistent
+			result.sort(this.__listSortComparator.bind(this));
 			return result;
 		},
 
@@ -862,6 +897,46 @@ qx.Class.define("desk.FileBrowser2",
 			}
 		},
 
+		/**
+		* Opens the folder under the middle mouse button ("mouse wheel
+		* click") in a new FileBrowser2 window. Applies to both display
+		* types. qooxdoo only synthesizes tap gestures for the primary
+		* mouse button, so a middle click never reaches cellTap : this
+		* handler is wired to the pane's "click" event (the Mouse handler
+		* re-fires auxclick as click for the middle button, see the
+		* existing "Places" sidebar rows). Plain left clicks are ignored
+		* here and handled by the normal tap logic.
+		* @param e {qx.event.type.Mouse} the (aux)click event
+		* @param view {String} "icon" or "list" : the view the click occurred in
+		*/
+		__onCellMiddleClick : function(e, view) {
+			if (!e.isMiddlePressed()) {
+				return;
+			}
+			e.preventDefault();
+			var pane = view === "list" ?
+				this.__listScroller.getPane() : this.__iconScroller.getPane();
+			var coords = pane.getCellAtPosition(
+				e.getDocumentLeft(), e.getDocumentTop());
+			if (!coords) {
+				return;
+			}
+			var model = view === "list" ?
+				this.__listModelAt(coords.row) :
+				this.__iconModelAt(coords.row, coords.column);
+			if (model && model.getChildren) {
+				this.__openInNewWindow(model.getFullName());
+			}
+		},
+
+		/**
+		* Opens the given directory in a new standalone file browser window
+		* @param dir {String} directory to open
+		*/
+		__openInNewWindow : function(dir) {
+			new desk.FileBrowser2(dir, true).getWindow().center();
+		},
+
 		// ------------------------------------------------------------------
 		// list view : a flat virtual list of the current directory, with
 		// name / size / modification date columns
@@ -899,29 +974,23 @@ qx.Class.define("desk.FileBrowser2",
 			// blank spacer as wide as the row file icons, so the "Name"
 			// header aligns with the names in the rows
 			header.add(new qx.ui.core.Spacer(22, 1));
-			var nameHeader = new qx.ui.basic.Label("Name");
-			nameHeader.set({textColor : "#555555", alignY : "middle"});
+			var nameHeader = this.__createSortableHeader("Name", "name");
 			// same grow rule as the row names : without it the header name
 			// stays at its content width and the Size / Date header labels
 			// drift away from the row columns below them
 			nameHeader.setAllowGrowX(true);
 			header.add(nameHeader, {flex : 1});
-			var sizeHeader = new qx.ui.basic.Label("Size");
-			sizeHeader.set({
-				textColor : "#555555",
-				textAlign : "right",
-				alignY : "middle",
-				width : this.__listSizeColumnWidth
-			});
+			var sizeHeader = this.__createSortableHeader(
+				"Size", "size", this.__listSizeColumnWidth);
 			header.add(sizeHeader);
-			var dateHeader = new qx.ui.basic.Label("Date Modified");
-			dateHeader.set({
-				textColor : "#555555",
-				textAlign : "right",
-				alignY : "middle",
-				width : this.__listDateColumnWidth
-			});
+			var dateHeader = this.__createSortableHeader(
+				"Date Modified", "date", this.__listDateColumnWidth);
 			header.add(dateHeader);
+			this.__listNameHeader = nameHeader;
+			this.__listSizeHeader = sizeHeader;
+			this.__listDateHeader = dateHeader;
+			// mark the initial sort (name, ascending) in the header
+			this.__refreshListSortHeaders();
 			this.__listHeader = header;
 			this.__listView.add(header);
 
@@ -956,6 +1025,18 @@ qx.Class.define("desk.FileBrowser2",
 			pane.addListener("cellDbltap", this.__onListDbltap, this);
 			pane.addListener("cellContextmenu", this.__onListContextmenu, this);
 			pane.addListener("resize", this.__updateListLayout, this);
+			// middle click ("mouse wheel click") opens the folder in a new
+			// window (see __onCellMiddleClick : no tap gesture is generated
+			// for the middle button, so the plain "click" listener is used)
+			pane.addListener("click", function (e) {
+				this.__onCellMiddleClick(e, "list");
+			}, this);
+			// keep the middle button from starting the browser autoscroll
+			pane.addListener("mousedown", function (e) {
+				if (e.isMiddlePressed()) {
+					e.preventDefault();
+				}
+			});
 			this.__listScroller.addListener("appear", this.__updateListLayout, this);
 			this.__accelerateWheelScroll(this.__listScroller);
 
@@ -1237,6 +1318,115 @@ qx.Class.define("desk.FileBrowser2",
 			};
 			return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" +
 				pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+		},
+
+		/**
+		* Creates a clickable column header for the list view. Clicking it
+		* sorts the current directory by that column (folders always stay
+		* on top), clicking the active column again reverses the order. The
+		* active column shows a small direction arrow (▲ / ▼).
+		* @param label {String} header text
+		* @param key {String} sort key : "name", "size" or "date"
+		* @param width {Integer?null} fixed width for the right aligned
+		*        Size / Date columns ; null for the flexible Name column
+		* @return {qx.ui.basic.Label} the header label
+		*/
+		__createSortableHeader : function(label, key, width) {
+			var header = new qx.ui.basic.Label(label);
+			header.set({
+				textColor : "#555555",
+				alignY : "middle",
+				cursor : "pointer"
+			});
+			header.setToolTipText("Sort by " + label.toLowerCase());
+			if (width) {
+				header.setWidth(width);
+				header.setTextAlign("right");
+			}
+			header.addListener("click", function (e) {
+				// only the primary button sorts : the middle button must
+				// keep its "open in new window" behavior (qooxdoo re-fires
+				// a middle auxclick as a click event)
+				if (e.isLeftPressed()) {
+					this.__setListSort(key);
+				}
+			}, this);
+			return header;
+		},
+
+		/**
+		* (Re)applies the list sort : sets the active column / direction,
+		* updates the header arrows and re-renders both display types. The
+		* sort is applied centrally in {@link #__getCurrentFiles}, so the
+		* icon grid and the list always show the same order.
+		* @param key {String} sort key : "name", "size" or "date"
+		*/
+		__setListSort : function(key) {
+			if (this.__listSortKey === key) {
+				// same column clicked again : toggle the direction
+				this.__listSortAscending = !this.__listSortAscending;
+			} else {
+				this.__listSortKey = key;
+				this.__listSortAscending = true;
+			}
+			this.__refreshListSortHeaders();
+			this.__updateIconLayout();
+			this.__updateListLayout();
+			this.__updateSelectionOverlay();
+		},
+
+		/**
+		* Puts the direction arrow (▲ ascending / ▼ descending) on the
+		* active list column header and removes it from the other two.
+		*/
+		__refreshListSortHeaders : function() {
+			var arrow = this.__listSortAscending ? "\u25B2" : "\u25BC";
+			var columns = [
+				[this.__listNameHeader, "name", "Name"],
+				[this.__listSizeHeader, "size", "Size"],
+				[this.__listDateHeader, "date", "Date Modified"]
+			];
+			for (var i = 0; i < columns.length; i++) {
+				var header = columns[i][0];
+				if (header) {
+					header.setValue(columns[i][2] +
+						(this.__listSortKey === columns[i][1] ?
+							" " + arrow : ""));
+				}
+			}
+		},
+
+		/**
+		* Comparator used by {@link #__getCurrentFiles} to sort the files
+		* of the current directory. Folders always come first (like GNOME
+		* Files), the active column (name / size / date) orders the files
+		* inside each group and the direction decides ascending / descending.
+		* The name is the tie-breaker, so files with the same size or
+		* modification date keep a deterministic, name-ordered display.
+		* @param a {Object} first file model
+		* @param b {Object} second file model
+		* @return {Integer} negative if a < b, positive if a > b, else zero
+		*/
+		__listSortComparator : function(a, b) {
+			var aIsDir = !!a.getChildren;
+			var bIsDir = !!b.getChildren;
+			if (aIsDir !== bIsDir) {
+				return aIsDir ? -1 : 1;
+			}
+			var r;
+			if (this.__listSortKey === "size") {
+				r = (a.getSize ? a.getSize() : 0) - (b.getSize ? b.getSize() : 0);
+			} else if (this.__listSortKey === "date") {
+				r = (a.getMtime ? a.getMtime() : 0) - (b.getMtime ? b.getMtime() : 0);
+			} else {
+				r = a.getName().toLowerCase()
+					.localeCompare(b.getName().toLowerCase());
+			}
+			if (r === 0) {
+				r = a.getName().toLowerCase()
+					.localeCompare(b.getName().toLowerCase());
+			}
+			return this.__listSortAscending ? r : -r;
 		},
 
 		/**
@@ -1961,8 +2151,7 @@ qx.Class.define("desk.FileBrowser2",
 					var item = new qx.ui.menu.Button(dir);
 					item.addListener("click", function (e) {
 						if (e.isMiddlePressed()) {
-							var browser = new desk.FileBrowser2(dir, true);
-							browser.getWindow().center();
+							this.__openInNewWindow(dir);
 						} else {
 							this.updateRoot(dir);
 						}
@@ -1973,9 +2162,8 @@ qx.Class.define("desk.FileBrowser2",
 					var contextMenu = new qx.ui.menu.Menu();
 					var openButton = new qx.ui.menu.Button("open in new window");
 					openButton.addListener("execute", function () {
-						var browser = new desk.FileBrowser2(dir, true);
-						browser.getWindow().center();
-					});
+						this.__openInNewWindow(dir);
+					}, this);
 					contextMenu.add(openButton);
 					item.setContextMenu(contextMenu);
 					menu.add(item);
@@ -2018,8 +2206,7 @@ qx.Class.define("desk.FileBrowser2",
 
 			row.addListener("click", function (e) {
 				if (e.isMiddlePressed()) {
-					var browser = new desk.FileBrowser2(dir, true);
-					browser.getWindow().center();
+					this.__openInNewWindow(dir);
 				} else {
 					this.updateRoot(dir);
 				}
@@ -2038,9 +2225,8 @@ qx.Class.define("desk.FileBrowser2",
 			var menu = new qx.ui.menu.Menu();
 			var openButton = new qx.ui.menu.Button("open in new window");
 			openButton.addListener("execute", function () {
-				var browser = new desk.FileBrowser2(dir, true);
-				browser.getWindow().center();
-			});
+				this.__openInNewWindow(dir);
+			}, this);
 			menu.add(openButton);
 			row.setContextMenu(menu);
 
@@ -2399,9 +2585,7 @@ qx.Class.define("desk.FileBrowser2",
 			this.__openInNewWindowButton.addListener("execute", function () {
 				var node = this.__getSelectedModel();
 				if (node && node.getChildren) {
-					var browser = new desk.FileBrowser2(
-						node.getFullName(), true);
-					browser.getWindow().center();
+					this.__openInNewWindow(node.getFullName());
 				}
 			}, this);
 			// refresh its enabled state each time the menu is displayed
