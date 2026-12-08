@@ -463,6 +463,7 @@ qx.Class.define("desk.FileBrowser2",
 			// medical / raster images (custom image icon)
 			case "mha":
 			case "mhd":
+			case "nrrd":
 			case "jpg":
 			case "png":
 			case "hdr":
@@ -1117,6 +1118,7 @@ qx.Class.define("desk.FileBrowser2",
 			// medical / raster images (custom image icon)
 			case "mha":
 			case "mhd":
+			case "nrrd":
 			case "jpg":
 			case "png":
 			case "hdr":
@@ -2180,6 +2182,7 @@ qx.Class.define("desk.FileBrowser2",
 			case "bmp":
 			case "mha":
 			case "mhd":
+			case "nrrd":
 			case "nii":
 			case "hdr":
 			case "tif":
