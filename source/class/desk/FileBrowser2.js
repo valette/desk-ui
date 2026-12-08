@@ -8,7 +8,7 @@
  *
  * The GNOME-Files-like header bar lets you switch between the two display
  * types and navigate :
- *    [Back] [Forward] [Refresh] [Up]  <location bar>  [ Icon ] [ List ]
+ *    [Back] [Forward] [Refresh]  <location bar>  [ View ]
  *
  * The location bar shows the current directory as clickable breadcrumb
  * segments (the folders of the path, separated by a ">") : clicking one
@@ -16,19 +16,21 @@
  * new window. Clicking the empty space right of the segments (or the "v"
  * arrow) switches the bar to a plain text field for typing a directory
  * path (Enter navigates there, Esc cancels). The Back / Forward buttons
- * walk the navigation history like a web browser. In very narrow windows
- * the location bar scrolls horizontally instead of forcing a minimum
- * width on the header bar.
+ * walk the navigation history like a web browser. The single button at
+ * the bar's right end toggles between the two display types. In very
+ * narrow windows the location bar scrolls horizontally instead of
+ * forcing a minimum width on the header bar.
  *
  *   - Icon display : the contents of the current directory are shown as a
  *     wrapping grid of icons (folders are entered by double-clicking them
- *     or opened in a new window with a middle ("mouse wheel") click, the
- *     [Up] button goes back to the parent directory). File names are
- *     centered under the icons and wrap on up to four lines (a truncated
- *     name reveals the full one in a tooltip). A filter bar is stuck at the
- *     bottom of the right-hand column, under the icon grid (the "Places"
- *     sidebar spans the whole height), and filters folders as well as
- *     files. The [Refresh] button re-reads the current directory.
+ *     or opened in a new window with a middle ("mouse wheel") click). File
+ *     names are centered under the icons and wrap on up to four lines (a
+ *     truncated name reveals the full one in a tooltip). A filter bar is
+ *     stuck at the bottom of the right-hand column, under the icon grid.
+ *     The header bar only spans this right-hand column, while the "Places"
+ *     sidebar fills the whole window height ; the filter filters folders
+ *     as well as files and the [Refresh] button re-reads the current
+ *     directory.
  *   - List display : the contents of the current directory are shown as a
  *     flat virtual list (only the visible rows are realized), with three
  *     columns : name, size and modification date. Clicking a column header
@@ -108,8 +110,8 @@ qx.Class.define("desk.FileBrowser2",
 		this.__createListView();
 
 		// ------------------------------------------------------------------
-		// layout : toolbar / body( sidebar | column(stack(iconView, listView),
-		//                                                  filter) )
+		// layout : body( sidebar | column(toolbar, stack(iconView, listView),
+		//                                 filter) )
 		// ------------------------------------------------------------------
 		this.__createToolBar();
 
@@ -121,19 +123,22 @@ qx.Class.define("desk.FileBrowser2",
 
 		if (this.__standAlone) {
 			// GNOME-Files-like layout : a "Places" sidebar on the left that
-			// spans the whole height of the window, and on the right the
-			// view (icon grid / list) with the filter bar stuck at the
-			// bottom, under the view.
+			// spans the whole height of the window, and on the right a
+			// column holding the header bar (which thus only spans the file
+			// list, not the sidebar), the view (icon grid / list) and the
+			// filter bar stuck at the bottom, under the view.
 			var body = new qx.ui.container.Composite();
 			body.setLayout(new qx.ui.layout.HBox(0));
 			var right = new qx.ui.container.Composite();
 			right.setLayout(new qx.ui.layout.VBox(0));
+			right.add(this.__toolBar);
 			right.add(this.__stack, {flex : 1});
 			right.add(this.__filterBox);
 			body.add(this.__getShortcutsContainer());
 			body.add(right, {flex : 1});
 			this.add(body, {flex : 1});
 		} else {
+			this.add(this.__toolBar);
 			this.add(this.__stack, {flex : 1});
 		}
 
@@ -894,17 +899,6 @@ qx.Class.define("desk.FileBrowser2",
 				selection = [dragged];
 			}
 			this.__draggedNodes = selection;
-		},
-
-		/**
-		* Navigates to the parent directory (icon view)
-		*/
-		__onIconNavigateUp : function() {
-			var parent = desk.FileSystem
-				.getFileDirectory(this.__baseDir).replace(/\/+$/, "");
-			if (parent && parent !== this.__baseDir) {
-				this.updateRoot(parent);
-			}
 		},
 
 		/**
@@ -1712,10 +1706,10 @@ qx.Class.define("desk.FileBrowser2",
 		__toolBar : null,
 		__backButton : null,
 		__forwardButton : null,
-		__upButton : null,
 		__refreshButton : null,
-		__iconToggle : null,
-		__listToggle : null,
+		// single toggle : switches between the icon and the list display
+		// (its label always shows the view a click switches to)
+		__viewToggle : null,
 		// directory history : the visited directories and the pointer to the
 		// current one (the "Back" / "Forward" buttons walk this list)
 		__pathHistory : [],
@@ -1729,15 +1723,19 @@ qx.Class.define("desk.FileBrowser2",
 		__pathEntry : null,
 		__pathEntryButton : null,
 		__editingPath : false,
+		// true while the path typed in the location bar is being checked
+		// against the file system (avoids double commits), before the
+		// navigation actually happens
+		__checkingPath : false,
 		__crumbDecorators : null,
 
 		/**
 		* Creates the toolbar : a GNOME-Files-like header bar with the
 		* back/forward history navigation on the left, the breadcrumb
 		* location bar next to it (see {@link #__createCrumb}) and the
-		* icon/list view switcher at the right end. The location bar is
-		* flexible and shrinkable, so the header bar keeps a usable width
-		* in very narrow windows.
+		* single icon/list view-switch button at the right end. The
+		* location bar is flexible and shrinkable, so the header bar keeps
+		* a usable width in very narrow windows.
 		*/
 		__createToolBar : function() {
 			var toolbar = this.__toolBar = new qx.ui.toolbar.ToolBar();
@@ -1786,12 +1784,6 @@ qx.Class.define("desk.FileBrowser2",
 			this.__refreshButton.addListener("execute", this.refresh, this);
 			toolbar.add(this.__refreshButton);
 
-			// navigation : go to the parent directory
-			this.__upButton = new qx.ui.toolbar.Button("Up", "icon/22/actions/go-up.png");
-			this.__upButton.setToolTipText("Go to the parent directory");
-			this.__upButton.addListener("execute", this.__onIconNavigateUp, this);
-			toolbar.add(this.__upButton);
-
 			// GNOME-Files-like location bar : the current path as clickable
 			// breadcrumb segments, with an editable text-field mode
 			var bar = this.__crumbBox = new qx.ui.container.Composite();
@@ -1823,6 +1815,40 @@ qx.Class.define("desk.FileBrowser2",
 			crumbsRow.set({layout : new qx.ui.layout.HBox(2), height : 24, alignY : "middle"});
 			crumbsScroll.add(crumbsRow);
 			bar.add(crumbsScroll, {flex : 1, flexShrink : true});
+
+			// the scrollbars are hidden (scrollbarX/Y "off"), so the scroll
+			// area's factory never updates the horizontal scrollbar range
+			// from the content width (it only does that for shown bars) :
+			// the hidden bar keeps its default maximum (100) and long paths
+			// would stop half-way. The wheel listener scrolls that bar, so
+			// its maximum is kept in sync with the real overflow here
+			crumbsScroll.getChildControl("pane").addListener("update", function () {
+				var pane = this.__crumbsScroll.getChildControl("pane");
+				var size = pane.getScrollSize();
+				var inner = pane.getInnerSize();
+				if (!size || !inner) {
+					return;
+				}
+				this.__crumbsScroll.getChildControl("scrollbar-x").setMaximum(
+					Math.max(0, size.width - inner.width)
+				);
+			}, this);
+
+			// a mouse wheel over the breadcrumb scrolls it horizontally :
+			// no scrollbar is shown, and qooxdoo's MRoll handler ignores
+			// mouse-wheel roll events, so without this a long path could
+			// not be wandered through (only touch / trackpad work)
+			crumbsScroll.addListener("roll", function (e) {
+				var delta = e.getDelta();
+				// horizontal wheel / trackpad swipe scrolls directly,
+				// a vertical wheel scrolls the horizontal bar
+				var dx = delta.x !== 0 ? delta.x : delta.y;
+				if (dx === 0) {
+					return;
+				}
+				this.__crumbsScroll.scrollByX(dx * 3, 0);
+				e.stop();
+			}, this);
 
 			// clicking the empty space right of the segments switches the
 			// location bar to its editable path entry (like GNOME Files)
@@ -1857,6 +1883,10 @@ qx.Class.define("desk.FileBrowser2",
 					this.__exitEditMode();
 				}
 			}, this);
+			// typing again clears the "does not exist" error marker
+			pathEntry.addListener("input", function () {
+				this.__pathEntry.setValid(true);
+			}, this);
 			// leaving the field without Enter cancels the edit
 			pathEntry.addListener("blur", this.__exitEditMode, this);
 			pathEntry.exclude();
@@ -1885,35 +1915,14 @@ qx.Class.define("desk.FileBrowser2",
 			toolbar.add(bar, {flex : 1, flexShrink : true});
 			toolbar.set({allowShrinkX : true});
 
-			this.__iconToggle = new qx.ui.toolbar.RadioButton("Icon");
-			this.__iconToggle.setToolTipText("Display the files as icons");
-			this.__listToggle = new qx.ui.toolbar.RadioButton("List");
-			this.__listToggle.setToolTipText("Display the files as a list");
-
-			// note: the RadioGroup constructor expects varargs (one item per
-			// argument), not an array of items
-			var radioGroup = new qx.ui.form.RadioGroup(
-				this.__iconToggle, this.__listToggle
-			);
-			// note : "changeSelection" data is a plain array with the newly
-			// selected item at index 0 (not a qx.data.Array)
-			radioGroup.addListener("changeSelection", function (e) {
-				var data = e.getData();
-				if (!data || !data.length) {
-					return;
-				}
-				var selected = data[0];
-				if (selected === this.__iconToggle && this.__displayType !== "icon") {
-					this.__setView("icon");
-				} else if (selected === this.__listToggle && this.__displayType !== "list") {
-					this.__setView("list");
-				}
+			// single view-switch button : toggles between the icon and the
+			// list display, its label always showing the view a click will
+			// switch to (kept in sync by __updateViewToggle)
+			this.__viewToggle = new qx.ui.toolbar.Button();
+			this.__viewToggle.addListener("execute", function () {
+				this.__setView(this.__displayType === "list" ? "icon" : "list");
 			}, this);
-
-			toolbar.add(this.__iconToggle);
-			toolbar.add(this.__listToggle);
-
-			this.add(toolbar);
+			toolbar.add(this.__viewToggle);
 		},
 
 		/**
@@ -1948,19 +1957,35 @@ qx.Class.define("desk.FileBrowser2",
 			this.__displayType = view === "list" ? "list" : "icon";
 			if (this.__displayType === "list") {
 				this.__stack.setSelection([this.__listView]);
-				if (this.__listToggle) this.__listToggle.setValue(true);
 				this.__updateListLayout();
 			} else {
 				this.__stack.setSelection([this.__iconScrollerPane]);
-				if (this.__iconToggle) this.__iconToggle.setValue(true);
 				this.__updateIconLayout();
 			}
+			this.__updateViewToggle();
 			this.__updateSelectionOverlay();
 			this.__updateNavigation();
 		},
 
 		/**
-		* Updates the navigation state (back / forward / up buttons, the
+		* Updates the single view-switch button : its label shows the
+		* display type a click switches to (and the tooltip describes it)
+		*/
+		__updateViewToggle : function() {
+			if (!this.__viewToggle) {
+				return;
+			}
+			if (this.__displayType === "list") {
+				this.__viewToggle.setLabel("Icon");
+				this.__viewToggle.setToolTipText("Display the files as icons");
+			} else {
+				this.__viewToggle.setLabel("List");
+				this.__viewToggle.setToolTipText("Display the files as a list");
+			}
+		},
+
+		/**
+		* Updates the navigation state (back / forward buttons, the
 		* breadcrumb location bar) and the "Places" sidebar highlight
 		* (current directory)
 		*/
@@ -1971,11 +1996,6 @@ qx.Class.define("desk.FileBrowser2",
 			if (this.__forwardButton) {
 				this.__forwardButton.setEnabled(
 					this.__pathHistoryIndex < this.__pathHistory.length - 1);
-			}
-			if (this.__upButton) {
-				var parent = desk.FileSystem
-					.getFileDirectory(this.__baseDir || "").replace(/\/+$/, "");
-				this.__upButton.setEnabled(parent !== "" && parent !== this.__baseDir);
 			}
 			if (this.__crumbsRow) {
 				this.__updateBreadcrumb();
@@ -2110,12 +2130,13 @@ qx.Class.define("desk.FileBrowser2",
 				return;
 			}
 			this.__editingPath = true;
+			this.__pathEntry.setValid(true);
 			this.__crumbsScroll.exclude();
 			this.__pathEntryButton.exclude();
 			this.__pathEntry.show();
 			this.__pathEntry.setValue(this.__baseDir || "");
 			this.__pathEntry.focus();
-			this.__pathEntry.selectAll();
+			this.__pathEntry.selectAllText();
 		},
 
 		/**
@@ -2133,16 +2154,42 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
-		* Commits the editable path entry : navigates to the entered
-		* directory (Enter) and switches back to the breadcrumbs
+		* Commits the editable path entry : checks that the entered
+		* directory exists, navigates to it (Enter) and switches back to
+		* the breadcrumbs. A missing directory keeps the field open, marks
+		* it invalid and selects the path so it can be corrected.
 		*/
 		__commitEditPath : function() {
 			var dir = (this.__pathEntry.getValue() || "")
 				.trim().replace(/^\/+|\/+$/g, "");
-			this.__exitEditMode();
-			if (dir && dir !== this.__baseDir) {
-				this.updateRoot(dir);
+			if (this.__checkingPath) {
+				return;
 			}
+			if (!dir || dir === this.__baseDir) {
+				this.__exitEditMode();
+				return;
+			}
+			// the path is asynchronously checked against the file system
+			this.__checkingPath = true;
+			this.__pathEntry.setValid(true);
+			desk.FileSystem.exists(dir, function (err, exists) {
+				this.__checkingPath = false;
+				// the user may have cancelled the edit (Esc / clicked
+				// away) while the check was running : then nothing happens
+				if (!this.__editingPath) {
+					return;
+				}
+				if (err || !exists) {
+					this.__pathEntry.setValid(false);
+					this.__pathEntry.setInvalidMessage(
+						"The directory \u0022" + dir + "\u0022 does not exist");
+					this.__pathEntry.focus();
+					this.__pathEntry.selectAllText();
+					return;
+				}
+				this.__exitEditMode();
+				this.updateRoot(dir);
+			}, this);
 		},
 
 		// ------------------------------------------------------------------
