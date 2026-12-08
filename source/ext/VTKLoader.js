@@ -336,9 +336,15 @@ class VTKLoader extends THREE.Loader {
 
 			}
 
-			pattern2 = /SCALARS[\s][\x21-\x7E]+[\s][\x21-\x7E]+/g;
+			pattern2 = /SCALARS[\s][\x21-\x7E]+[\s]([\x21-\x7E]+)/g;
 			pattern2.lastIndex = pattern.lastIndex;
 			result = pattern2.exec( data );
+
+			// Honor the declared scalar precision: capture the type token from
+			// `SCALARS <name> <type>`. "double" (or "float64") keeps the full
+			// double-precision values; every other type is stored as float32.
+			var scalarType = result ? result[ 1 ] : null;
+			var isDouble = ( scalarType === "double" || scalarType === "float64" );
 
 			pattern =/LOOKUP_TABLE[\s][\x21-\x7E]+/;
 			pattern.lastIndex = pattern2.lastIndex;
@@ -348,7 +354,7 @@ class VTKLoader extends THREE.Loader {
 			pattern2 = /[\s]*(-?[\d.]+(?:e-?\d+)?)/g;
 			pattern2.lastIndex = pattern.lastIndex;
 
-			var pointData = new Float32Array(numV);
+			var pointData = isDouble ? new Float64Array( numV ) : new Float32Array( numV );
 
 			for  (i = 0; i < numV; i++) {
 
