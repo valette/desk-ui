@@ -8,7 +8,7 @@
  *
  * The GNOME-Files-like header bar lets you switch between the two display
  * types :
- *    [Up]  [Refresh]  <current directory>       [ Icon ] [ List ]
+ *    [Refresh]  [Up]  <current directory>       [ Icon ] [ List ]
  *
  *   - Icon display : the contents of the current directory are shown as a
  *     wrapping grid of icons (folders are entered by double-clicking them
@@ -1724,17 +1724,17 @@ qx.Class.define("desk.FileBrowser2",
 				})
 			});
 
-			// navigation : go to the parent directory
-			this.__upButton = new qx.ui.toolbar.Button("Up", "icon/22/actions/go-up.png");
-			this.__upButton.setToolTipText("Go to the parent directory");
-			this.__upButton.addListener("execute", this.__onIconNavigateUp, this);
-			toolbar.add(this.__upButton);
-
 			// refresh : re-read the contents of the current directory
 			this.__refreshButton = new qx.ui.toolbar.Button(null, "icon/22/actions/view-refresh.png");
 			this.__refreshButton.setToolTipText("Refresh the file and directory list");
 			this.__refreshButton.addListener("execute", this.refresh, this);
 			toolbar.add(this.__refreshButton);
+
+			// navigation : go to the parent directory
+			this.__upButton = new qx.ui.toolbar.Button("Up", "icon/22/actions/go-up.png");
+			this.__upButton.setToolTipText("Go to the parent directory");
+			this.__upButton.addListener("execute", this.__onIconNavigateUp, this);
+			toolbar.add(this.__upButton);
 
 			// current directory, displayed next to the navigation like in
 			// GNOME Files (a small folder icon in front of the path)
