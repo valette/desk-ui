@@ -109,6 +109,14 @@ class VTKLoader extends THREE.Loader {
 
 						worker.onmessage = function( event ) {
 
+							if ( event.data && event.data.error ) {
+
+								console.error( "VTK loader error: " + event.data.error );
+								worker.terminate();
+								return;
+
+							}
+
 							var e1 = Date.now();
 	//						console.log( "VTK data parse time [worker]: " + (e1-s) + " ms" );
 
@@ -185,6 +193,11 @@ class VTKLoader extends THREE.Loader {
 
 	}
 
+	// NOTE: this is the non-worker fallback. It must produce exactly the same
+	// payload as the worker (source/ext/VTKWorker.js) so both paths load
+	// identically: same positions, same offset-derived indices, same point
+	// data. Normals/bounding box are intentionally NOT computed here — the
+	// worker does not either; createModel() below takes care of them as before.
 	parse( data ) {
 
 		var payload = {};
@@ -215,22 +228,101 @@ class VTKLoader extends THREE.Loader {
 		pattern = /POLYGONS[\s]+([\d]+)[\s]([\d]+)/g;
 		result = pattern.exec( data );
 		numP = parseInt(result[1], 10);
+		var size = parseInt(result[2], 10);
+		var polygonsEnd = pattern.lastIndex;
 
-		// 3 int int int
-		pattern2 = /3[ ]+([\d]+)[ ]+([\d]+)[ ]+([\d]+)/g;
-		pattern2.lastIndex = pattern.lastIndex;
+		// Read the array of integers following a "KEYWORD <type>" line.
+		// `boundary` (optional) is a character index into `data` at which the
+		// section ends; the scan stops there so it never bleeds into the next
+		// section when the file has fewer values than `count`.
+		var readIntArray = function ( from, keyword, count, boundary ) {
 
-		var indices = payload.insices = new Uint32Array( numP * 3 );
+			var re = new RegExp( keyword + "[\\s]+[^\\s]+", "g" );
+			re.lastIndex = from;
+			var m = re.exec( data );
+			if ( !m ) return null;
 
-		var j = 0;
+			var values = new Uint32Array( count );
+			var intRe = /-?[\d]+/g;
+			intRe.lastIndex = m.index + m[ 0 ].length;
+			var k = 0;
 
-		for (i = 0; i < numP; i++) {
+			while ( k < count ) {
 
-			// ["3 1 2 3", "1", "2", "3"]
-			result = pattern2.exec( data );
-			indices[j++] = parseInt( result[ 1 ] );
-			indices[j++] = parseInt( result[ 2 ] );
-			indices[j++] = parseInt( result[ 3 ] );
+				var r = intRe.exec( data );
+				if ( !r ) break;
+				if ( boundary !== undefined && r.index >= boundary ) break;
+				values[k++] = parseInt( r[ 0 ], 10 );
+
+			}
+
+			return k === count ? values : values.subarray( 0, k );
+
+		};
+
+		// Modern ASCII format (written by recent VTK libraries, file header
+		// "# vtk DataFile Version 5.x"): POLYGONS is followed by
+		// "OFFSETS <type>" + integers and "CONNECTIVITY <type>" + `size` raw
+		// vertex indices (no per-face count prefix). OFFSETS is a cumulative
+		// list: cell i uses CONNECTIVITY[ OFFSETS[i] .. OFFSETS[i+1] - 1 ].
+		// Writers disagree on whether the trailing `size` sentinel is included,
+		// so clamp the last span instead of relying on the length or on `numP`.
+		var connKeyword = data.indexOf( "CONNECTIVITY" );
+		var offsets = readIntArray( polygonsEnd, "OFFSETS", numP + 1, connKeyword );
+		var connectivity = readIntArray( polygonsEnd, "CONNECTIVITY", size );
+
+		var indices;
+
+		if ( offsets && offsets.length > 1 && connectivity ) {
+
+			// Count the output triangle indices first (fan-triangulate n-gons).
+			var nTri = 0;
+
+			for ( var c = 0; c + 1 < offsets.length; c++ ) {
+
+				var nPts = Math.min( offsets[ c + 1 ], size ) - offsets[ c ];
+				if ( nPts >= 3 ) nTri += nPts - 2;
+
+			}
+
+			indices = payload.indices = new Uint32Array( nTri * 3 );
+			var j = 0;
+
+			for ( c = 0; c + 1 < offsets.length; c++ ) {
+
+				nPts = Math.min( offsets[ c + 1 ], size ) - offsets[ c ];
+				if ( nPts < 3 ) continue;
+
+				var base = offsets[ c ];
+
+				for ( var f = 1; f + 1 < nPts; f++ ) {
+
+					indices[ j++ ] = connectivity[ base ];
+					indices[ j++ ] = connectivity[ base + f ];
+					indices[ j++ ] = connectivity[ base + f + 1 ];
+
+				}
+
+			}
+
+		} else {
+
+			// Legacy format ("# vtk DataFile Version 3.x"): "3 int int int" per face
+			indices = payload.indices = new Uint32Array( numP * 3 );
+			pattern2 = /3[ ]+([\d]+)[ ]+([\d]+)[ ]+([\d]+)/g;
+			pattern2.lastIndex = polygonsEnd;
+
+			j = 0;
+
+			for (i = 0; i < numP; i++) {
+
+				// ["3 1 2 3", "1", "2", "3"]
+				result = pattern2.exec( data );
+				indices[j++] = parseInt( result[ 1 ] );
+				indices[j++] = parseInt( result[ 2 ] );
+				indices[j++] = parseInt( result[ 3 ] );
+
+			}
 
 		}
 
@@ -240,7 +332,7 @@ class VTKLoader extends THREE.Loader {
 
 			if ( numV !== parseInt(result[1], 10)) {
 
-				return;
+				throw new Error( "VTK parse error: POINT_DATA count (" + result[1] + ") does not match POINTS count (" + numV + ")" );
 
 			}
 
@@ -252,7 +344,8 @@ class VTKLoader extends THREE.Loader {
 			pattern.lastIndex = pattern2.lastIndex;
 			result = pattern.exec( data );
 
-			pattern2 = /[\s]*([\-\+]?[0-9]*[\.]?[0-9]+)/g;
+			//pattern2 = /[\s]*([\-\+]?[0-9]*[\.]?[0-9]+)/g;
+			pattern2 = /[\s]*(-?[\d.]+(?:e-?\d+)?)/g;
 			pattern2.lastIndex = pattern.lastIndex;
 
 			var pointData = new Float32Array(numV);
@@ -264,8 +357,7 @@ class VTKLoader extends THREE.Loader {
 
 			}
 
-			geometry.userData = geometry.userData || {};
-			geometry.userData.pointData = pointData;
+			payload.pointData = pointData;
 
 		}
 
