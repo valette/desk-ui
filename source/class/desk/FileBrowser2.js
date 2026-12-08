@@ -7,8 +7,18 @@
  * an "icon" grid and a "list" view.
  *
  * The GNOME-Files-like header bar lets you switch between the two display
- * types :
- *    [Refresh]  [Up]  <current directory>       [ Icon ] [ List ]
+ * types and navigate :
+ *    [Back] [Forward] [Refresh] [Up]  <location bar>  [ Icon ] [ List ]
+ *
+ * The location bar shows the current directory as clickable breadcrumb
+ * segments (the folders of the path, separated by a ">") : clicking one
+ * jumps to that directory, middle- or right-clicking one opens it in a
+ * new window. Clicking the empty space right of the segments (or the "v"
+ * arrow) switches the bar to a plain text field for typing a directory
+ * path (Enter navigates there, Esc cancels). The Back / Forward buttons
+ * walk the navigation history like a web browser. In very narrow windows
+ * the location bar scrolls horizontally instead of forcing a minimum
+ * width on the header bar.
  *
  *   - Icon display : the contents of the current directory are shown as a
  *     wrapping grid of icons (folders are entered by double-clicking them
@@ -1700,16 +1710,34 @@ qx.Class.define("desk.FileBrowser2",
 		// toolbar
 		// ------------------------------------------------------------------
 		__toolBar : null,
+		__backButton : null,
+		__forwardButton : null,
 		__upButton : null,
 		__refreshButton : null,
 		__iconToggle : null,
 		__listToggle : null,
-		__pathLabel : null,
+		// directory history : the visited directories and the pointer to the
+		// current one (the "Back" / "Forward" buttons walk this list)
+		__pathHistory : [],
+		__pathHistoryIndex : -1,
+		// GNOME-like location bar : the breadcrumb segments in a horizontal
+		// scroll area, the editable path entry the bar switches to (with the
+		// button that toggles it) and the current mode flag
+		__crumbBox : null,
+		__crumbsScroll : null,
+		__crumbsRow : null,
+		__pathEntry : null,
+		__pathEntryButton : null,
+		__editingPath : false,
+		__crumbDecorators : null,
 
 		/**
 		* Creates the toolbar : a GNOME-Files-like header bar with the
-		* navigation on the left, the current directory right next to it and
-		* the icon/list view switcher at the right end.
+		* back/forward history navigation on the left, the breadcrumb
+		* location bar next to it (see {@link #__createCrumb}) and the
+		* icon/list view switcher at the right end. The location bar is
+		* flexible and shrinkable, so the header bar keeps a usable width
+		* in very narrow windows.
 		*/
 		__createToolBar : function() {
 			var toolbar = this.__toolBar = new qx.ui.toolbar.ToolBar();
@@ -1724,6 +1752,34 @@ qx.Class.define("desk.FileBrowser2",
 				})
 			});
 
+			// subtle hover highlight for the breadcrumb segments
+			this.__crumbDecorators = {
+				normal : new qx.ui.decoration.Decorator().set({
+					width : 2,
+					style : "solid",
+					color : "rgba(0,0,0,0)",
+					backgroundColor : "rgba(0,0,0,0)"
+				}),
+				hover : new qx.ui.decoration.Decorator().set({
+					width : 2,
+					style : "solid",
+					color : "rgba(0,0,0,0)",
+					backgroundColor : "#e8e6e3"
+				})
+			};
+
+			// history navigation : "Back" walks to the previously visited
+			// directory, "Forward" re-enters directories gone back from
+			this.__backButton = new qx.ui.toolbar.Button(null, "icon/22/actions/go-previous.png");
+			this.__backButton.setToolTipText("Go to the previous directory");
+			this.__backButton.addListener("execute", this.goBack, this);
+			toolbar.add(this.__backButton);
+
+			this.__forwardButton = new qx.ui.toolbar.Button(null, "icon/22/actions/go-next.png");
+			this.__forwardButton.setToolTipText("Go to the next directory");
+			this.__forwardButton.addListener("execute", this.goForward, this);
+			toolbar.add(this.__forwardButton);
+
 			// refresh : re-read the contents of the current directory
 			this.__refreshButton = new qx.ui.toolbar.Button(null, "icon/22/actions/view-refresh.png");
 			this.__refreshButton.setToolTipText("Refresh the file and directory list");
@@ -1736,20 +1792,98 @@ qx.Class.define("desk.FileBrowser2",
 			this.__upButton.addListener("execute", this.__onIconNavigateUp, this);
 			toolbar.add(this.__upButton);
 
-			// current directory, displayed next to the navigation like in
-			// GNOME Files (a small folder icon in front of the path)
-			var pathBox = new qx.ui.container.Composite();
-			pathBox.setLayout(new qx.ui.layout.HBox(4));
+			// GNOME-Files-like location bar : the current path as clickable
+			// breadcrumb segments, with an editable text-field mode
+			var bar = this.__crumbBox = new qx.ui.container.Composite();
+			bar.setLayout(new qx.ui.layout.HBox(2));
+			// flexible and shrinkable : in narrow windows the bar - and with
+			// it the whole header - does not impose a minimum width
+			bar.setAllowShrinkX(true);
+
+			// a small folder icon in front of the breadcrumbs
 			var folderIcon = new qx.ui.basic.Image("icon/22/places/folder.png");
 			folderIcon.set({width : 22, height : 22, scale : true, alignY : "middle"});
-			pathBox.add(folderIcon);
-			this.__pathLabel = new qx.ui.basic.Label();
-			this.__pathLabel.set({font : "bold", alignY : "middle"});
-			pathBox.add(this.__pathLabel);
-			toolbar.add(pathBox);
+			bar.add(folderIcon);
 
-			// pushes the view switcher to the right end of the header bar
-			toolbar.addSpacer();
+			// the breadcrumb segments sit in a horizontal scroll area : when
+			// the window is too narrow to show the whole path, the bar
+			// scrolls instead of widening the header
+			var crumbsScroll = this.__crumbsScroll = new qx.ui.container.Scroll();
+			crumbsScroll.set({
+				height : 24,
+				alignY : "middle",
+				allowShrinkX : true,
+				decorator : null,
+				// no visible scrollbar (it would flatten the 24px strip) :
+				// the bar still scrolls with the mouse wheel / trackpad
+				scrollbarX : "off",
+				scrollbarY : "off"
+			});
+			var crumbsRow = this.__crumbsRow = new qx.ui.container.Composite();
+			crumbsRow.set({layout : new qx.ui.layout.HBox(2), height : 24, alignY : "middle"});
+			crumbsScroll.add(crumbsRow);
+			bar.add(crumbsScroll, {flex : 1, flexShrink : true});
+
+			// clicking the empty space right of the segments switches the
+			// location bar to its editable path entry (like GNOME Files)
+			crumbsScroll.addListener("click", function (e) {
+				if (!e.isLeftPressed()) {
+					return;
+				}
+				// ignore clicks that actually landed on a segment
+				var w = e.getTarget();
+				while (w && w !== crumbsScroll) {
+					if (w.getUserData && w.getUserData("crumbDir")) {
+						return;
+					}
+					w = w.getLayoutParent ? w.getLayoutParent() : null;
+				}
+				this.__enterEditMode();
+			}, this);
+
+			// the editable path entry (hidden until the location bar is
+			// switched to its text-field mode)
+			var pathEntry = this.__pathEntry = new qx.ui.form.TextField();
+			pathEntry.set({
+				placeholder : "type or paste a directory path",
+				allowShrinkX : true,
+				minWidth : 60,
+				alignY : "middle"
+			});
+			pathEntry.addListener("keydown", function (e) {
+				if (e.getKeyIdentifier() === "Enter") {
+					this.__commitEditPath();
+				} else if (e.getKeyIdentifier() === "Escape") {
+					this.__exitEditMode();
+				}
+			}, this);
+			// leaving the field without Enter cancels the edit
+			pathEntry.addListener("blur", this.__exitEditMode, this);
+			pathEntry.exclude();
+			bar.add(pathEntry, {flex : 1, flexShrink : true});
+
+			// the small "v" arrow at the right end of the location bar :
+			// switches to the editable path entry (visible only while the
+			// breadcrumbs are shown, like the toggle in GNOME Files)
+			var pathToggle = this.__pathEntryButton = new qx.ui.basic.Label("\u25BE");
+			pathToggle.set({
+				cursor : "pointer",
+				alignY : "middle",
+				padding : [2, 7, 2, 2],
+				textColor : "#555555"
+			});
+			pathToggle.setToolTipText("Edit the path : type a directory and press Enter");
+			pathToggle.addListener("click", function (e) {
+				if (e.isLeftPressed()) {
+					this.__enterEditMode();
+				}
+			}, this);
+			bar.add(pathToggle, {flexShrink : true});
+
+			// the location bar fills the space between the navigation and
+			// the view switcher (and gives it up when the window is narrow)
+			toolbar.add(bar, {flex : 1, flexShrink : true});
+			toolbar.set({allowShrinkX : true});
 
 			this.__iconToggle = new qx.ui.toolbar.RadioButton("Icon");
 			this.__iconToggle.setToolTipText("Display the files as icons");
@@ -1826,17 +1960,29 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
-		* Updates the navigation state (up button, path label) and the
-		* "Places" sidebar highlight (current directory)
+		* Updates the navigation state (back / forward / up buttons, the
+		* breadcrumb location bar) and the "Places" sidebar highlight
+		* (current directory)
 		*/
 		__updateNavigation : function() {
-			if (this.__pathLabel) {
-				this.__pathLabel.setValue(this.__baseDir || "");
+			if (this.__backButton) {
+				this.__backButton.setEnabled(this.__pathHistoryIndex > 0);
+			}
+			if (this.__forwardButton) {
+				this.__forwardButton.setEnabled(
+					this.__pathHistoryIndex < this.__pathHistory.length - 1);
 			}
 			if (this.__upButton) {
 				var parent = desk.FileSystem
 					.getFileDirectory(this.__baseDir || "").replace(/\/+$/, "");
 				this.__upButton.setEnabled(parent !== "" && parent !== this.__baseDir);
+			}
+			if (this.__crumbsRow) {
+				this.__updateBreadcrumb();
+			}
+			// keep the editable path entry in sync with the current directory
+			if (this.__pathEntry) {
+				this.__pathEntry.setValue(this.__baseDir || "");
 			}
 			// highlight the current place in the sidebar
 			if (this.__sidebarRows && this.__placeDecorators) {
@@ -1846,6 +1992,156 @@ qx.Class.define("desk.FileBrowser2",
 							this.__placeDecorators.selected :
 							this.__placeDecorators.normal);
 				}
+			}
+		},
+
+		/**
+		* Splits a directory path into its components (the breadcrumb
+		* segments). Leading and trailing slashes are ignored.
+		* @param path {String} the directory path
+		* @return {String[]} the path segments
+		*/
+		__pathSegments : function(path) {
+			var p = (path || "").replace(/^\/+|\/+$/g, "");
+			return p ? p.split("/") : [];
+		},
+
+		/**
+		* Creates the clickable separator shown between two breadcrumb
+		* segments
+		* @return {qx.ui.basic.Label} the separator label
+		*/
+		__createCrumbSeparator : function() {
+			var separator = new qx.ui.basic.Label("\u203A");
+			separator.set({
+				textColor : "#888888",
+				alignY : "middle",
+				padding : [2, 1, 2, 1]
+			});
+			return separator;
+		},
+
+		/**
+		* Creates one breadcrumb segment of the location bar : a clickable
+		* label that navigates to the given directory (left click), opens
+		* it in a new window (middle click or context menu) and shows the
+		* directory path as tooltip. The current directory (the last
+		* segment) is displayed bold and only opens in a new window.
+		* @param name {String} the folder name shown in the segment
+		* @param dir {String} the full directory the segment represents
+		* @param isCurrent {Boolean} wether this segment is the current dir
+		* @return {qx.ui.basic.Label} the breadcrumb label
+		*/
+		__createCrumb : function(name, dir, isCurrent) {
+			var crumb = new qx.ui.basic.Label(name);
+			crumb.set({
+				cursor : "pointer",
+				alignY : "middle",
+				padding : [2, 5, 2, 5],
+				decorator : this.__crumbDecorators.normal,
+				toolTipText : dir
+			});
+			crumb.setUserData("crumbDir", dir);
+			if (isCurrent) {
+				crumb.setFont("bold");
+			} else {
+				crumb.addListener("mouseover", function () {
+					crumb.setDecorator(this.__crumbDecorators.hover);
+				}, this);
+				crumb.addListener("mouseout", function () {
+					crumb.setDecorator(this.__crumbDecorators.normal);
+				}, this);
+				crumb.addListener("click", function (e) {
+					if (e.isLeftPressed()) {
+						this.updateRoot(dir);
+					}
+				}, this);
+			}
+			// middle click : open the directory in a new window (qooxdoo
+			// re-fires the middle auxclick as a click event)
+			crumb.addListener("click", function (e) {
+				if (e.isMiddlePressed()) {
+					this.__openInNewWindow(dir);
+				}
+			}, this);
+			// right click : "open in new window" entry
+			var menu = new qx.ui.menu.Menu();
+			var openButton = new qx.ui.menu.Button("open in new window");
+			openButton.addListener("execute", function () {
+				this.__openInNewWindow(dir);
+			}, this);
+			menu.add(openButton);
+			crumb.setContextMenu(menu);
+			return crumb;
+		},
+
+		/**
+		* Rebuilds the breadcrumb segments of the location bar from the
+		* current directory and scrolls the bar to the end, so the current
+		* directory (the last segment) is visible, like in GNOME Files.
+		*/
+		__updateBreadcrumb : function() {
+			var row = this.__crumbsRow;
+			row.removeAll();
+			var segments = this.__pathSegments(this.__baseDir);
+			for (var i = 0; i < segments.length; i++) {
+				if (i > 0) {
+					row.add(this.__createCrumbSeparator());
+				}
+				var dir = segments.slice(0, i + 1).join("/");
+				row.add(this.__createCrumb(segments[i], dir, i === segments.length - 1));
+			}
+			// show the last (current) segment : flush the pending layout so
+			// the scroll area knows the new content width, then scroll to it
+			if (qx.ui.core.queue.Manager) {
+				qx.ui.core.queue.Manager.flush();
+			}
+			this.__crumbsScroll.scrollToX(1e9);
+		},
+
+		/**
+		* Switches the location bar to its editable path entry (like the
+		* text entry GNOME Files shows when the right side of the location
+		* bar is clicked) : the entry is pre-filled with the current path,
+		* focused and fully selected
+		*/
+		__enterEditMode : function() {
+			if (this.__editingPath) {
+				return;
+			}
+			this.__editingPath = true;
+			this.__crumbsScroll.exclude();
+			this.__pathEntryButton.exclude();
+			this.__pathEntry.show();
+			this.__pathEntry.setValue(this.__baseDir || "");
+			this.__pathEntry.focus();
+			this.__pathEntry.selectAll();
+		},
+
+		/**
+		* Switches the location bar back to the breadcrumbs, discarding any
+		* un-committed path edit
+		*/
+		__exitEditMode : function() {
+			if (!this.__editingPath) {
+				return;
+			}
+			this.__editingPath = false;
+			this.__pathEntry.exclude();
+			this.__pathEntryButton.show();
+			this.__crumbsScroll.show();
+		},
+
+		/**
+		* Commits the editable path entry : navigates to the entered
+		* directory (Enter) and switches back to the breadcrumbs
+		*/
+		__commitEditPath : function() {
+			var dir = (this.__pathEntry.getValue() || "")
+				.trim().replace(/^\/+|\/+$/g, "");
+			this.__exitEditMode();
+			if (dir && dir !== this.__baseDir) {
+				this.updateRoot(dir);
 			}
 		},
 
@@ -2264,11 +2560,51 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
-		* Updates/changes the root
+		* Updates/changes the root. A change of directory is recorded in
+		* the navigation history (the "Back" / "Forward" buttons build on
+		* it) ; calling it with the current directory simply re-reads it.
 		* @param newRoot {String} new root
 		*/
 		updateRoot : function (newRoot) {
-			this.__baseDir = newRoot || this.__baseDir;
+			var dir = newRoot || this.__baseDir;
+			if (dir !== this.__baseDir) {
+				// regular navigation : record the visit, dropping any
+				// forward history entries (like a web browser)
+				this.__pathHistory = this.__pathHistory
+					.slice(0, this.__pathHistoryIndex + 1);
+				this.__pathHistory.push(dir);
+				this.__pathHistoryIndex = this.__pathHistory.length - 1;
+			}
+			this.__reload(dir);
+		},
+
+		/**
+		* Navigates to the previous directory of the history, if any
+		*/
+		goBack : function () {
+			if (this.__pathHistoryIndex > 0) {
+				this.__pathHistoryIndex--;
+				this.__reload(this.__pathHistory[this.__pathHistoryIndex]);
+			}
+		},
+
+		/**
+		* Navigates to the next directory of the history, if any
+		*/
+		goForward : function () {
+			if (this.__pathHistoryIndex < this.__pathHistory.length - 1) {
+				this.__pathHistoryIndex++;
+				this.__reload(this.__pathHistory[this.__pathHistoryIndex]);
+			}
+		},
+
+		/**
+		* Internal : reloads the contents of the given directory (or the
+		* current one) without touching the navigation history
+		* @param dir {String?null} the directory to load
+		*/
+		__reload : function (dir) {
+			this.__baseDir = dir || this.__baseDir;
 
 			this.__root = qx.data.marshal.Json.createModel({
 				name: this.__baseDir,
@@ -2277,7 +2613,7 @@ qx.Class.define("desk.FileBrowser2",
 			}, true);
 
 			if (this.__window) {
-				this.__window.setCaption(newRoot);
+				this.__window.setCaption(this.__baseDir);
 			}
 			this.__iconSelection = [];
 			this.__iconSelectionAnchor = null;
