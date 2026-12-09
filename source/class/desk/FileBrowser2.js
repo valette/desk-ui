@@ -253,6 +253,14 @@ qx.Class.define("desk.FileBrowser2",
 		__listSelectionOverlay : null,
 		__iconScrollerPane : null,
 		__iconSelectionOverlay : null,
+		// rubber-band ("marquee") multi-selection in the icon view : the
+		// translucent rectangle widget drawn while the primary button is
+		// dragged over empty pane space, and the drag state
+		__iconMarquee : null,
+		__marqueeActive : false,
+		__marqueeMoved : false,
+		__marqueeStart : null,
+		__marqueeJustEnded : false,
 		// multiplier applied to the mouse wheel delta in both views (see
 		// __accelerateWheelScroll); 4 => one notch scrolls ~3 list rows
 		__wheelSpeedFactor : 4,
@@ -351,6 +359,24 @@ qx.Class.define("desk.FileBrowser2",
 					e.preventDefault();
 				}
 			});
+			// rubber-band multi-selection : a primary-button drag started
+			// on empty pane space (no icon under the pointer) draws a
+			// selection rectangle and selects the icons it covers. Presses
+			// on an icon keep the drag & drop gesture.
+			pane.addListener("pointerdown", this.__onIconMarqueeStart, this);
+			pane.addListener("pointermove", this.__onIconMarqueeMove, this);
+			pane.addListener("pointerup", this.__onIconMarqueeEnd, this);
+			// a left / right click on empty pane space (below the last row
+			// or in a grid cell without an icon) deselects everything :
+			// cellTap / cellContextmenu are only fired when a cell is under
+			// the pointer, so the grid background would otherwise keep the
+			// previous selection alive
+			pane.addListener("tap", function (e) {
+				this.__onEmptyAreaTap(e, "icon");
+			}, this);
+			pane.addListener("contextmenu", function (e) {
+				this.__onEmptyAreaContextmenu(e, "icon");
+			}, this);
 			this.__iconScroller.addListener("appear", this.__updateIconLayout, this);
 			this.__accelerateWheelScroll(this.__iconScroller);
 
@@ -361,6 +387,21 @@ qx.Class.define("desk.FileBrowser2",
 			this.__iconSelectionOverlay = this.__createSelectionOverlay();
 			this.__iconScrollerPane.add(this.__iconSelectionOverlay,
 				{right : 20, bottom : 8});
+
+			// rubber-band selection overlay : the translucent rectangle
+			// drawn while the primary button is dragged over empty pane
+			// space. pointer-events:none lets all pointer / mouse events
+			// fall through to the grid underneath.
+			this.__iconMarquee = new qx.ui.core.Widget();
+			this.__iconMarquee.getContentElement().setStyle(
+				"pointerEvents", "none");
+			this.__iconMarquee.getContentElement().setStyle(
+				"backgroundColor", "rgba(72, 133, 237, 0.25)");
+			this.__iconMarquee.getContentElement().setStyle(
+				"border", "1px solid rgba(72, 133, 237, 0.9)");
+			this.__iconMarquee.exclude();
+			this.__iconScrollerPane.add(this.__iconMarquee,
+				{left : 0, top : 0, width : 0, height : 0});
 		},
 
 		/**
@@ -885,6 +926,304 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
+		* Starts a rubber-band selection when the primary mouse button is
+		* pressed on empty pane space (no icon under the pointer). The
+		* pointer is captured so the band keeps updating while the drag
+		* leaves the pane ; the band and the covered icons are clamped to
+		* the visible pane area (auto-scrolling during the drag is not
+		* supported).
+		* @param e {qx.event.type.Pointer} pointer down event
+		*/
+		__onIconMarqueeStart : function(e) {
+			if (this.__marqueeActive || !e.isLeftPressed()) {
+				return;
+			}
+			var pane = this.__iconScroller.getPane();
+			var coords = pane.getCellAtPosition(
+				e.getDocumentLeft(), e.getDocumentTop());
+			if (coords && this.__iconModelAt(coords.row, coords.column)) {
+				// a press on an icon is the drag & drop gesture
+				return;
+			}
+			this.__marqueeActive = true;
+			this.__marqueeMoved = false;
+			this.__marqueeJustEnded = false;
+			this.__marqueeStart = {
+				left : e.getDocumentLeft(),
+				top : e.getDocumentTop()
+			};
+			// stop the browser from selecting label text while dragging
+			if (e.preventDefault) {
+				e.preventDefault();
+			}
+			var dom = pane.getContentElement().getDomElement();
+			if (dom) {
+				qx.bom.Element.capture(dom, true);
+			}
+		},
+
+		/**
+		* Updates the rubber-band rectangle while the primary button drags
+		* @param e {qx.event.type.Pointer} pointer move event
+		*/
+		__onIconMarqueeMove : function(e) {
+			if (!this.__marqueeActive || !this.__marqueeStart) {
+				return;
+			}
+			var dx = e.getDocumentLeft() - this.__marqueeStart.left;
+			var dy = e.getDocumentTop() - this.__marqueeStart.top;
+			if (Math.abs(dx) + Math.abs(dy) > 3) {
+				this.__marqueeMoved = true;
+			}
+			this.__updateIconMarquee(
+				this.__marqueeStart.left, this.__marqueeStart.top,
+				e.getDocumentLeft(), e.getDocumentTop());
+		},
+
+		/**
+		* Ends the rubber-band selection : fills the selection with the
+		* icons covered by the rectangle (or toggles them with ctrl) and
+		* removes the overlay. A press without drag (a plain click on empty
+		* space) deselects everything instead.
+		* @param e {qx.event.type.Pointer} pointer up event
+		*/
+		__onIconMarqueeEnd : function(e) {
+			if (!this.__marqueeActive) {
+				return;
+			}
+			var pane = this.__iconScroller.getPane();
+			var dom = pane.getContentElement().getDomElement();
+			if (dom) {
+				qx.bom.Element.releaseCapture(dom);
+			}
+			this.__marqueeActive = false;
+			this.__marqueeJustEnded = true;
+			if (this.__iconMarquee) {
+				this.__iconMarquee.exclude();
+			}
+			var start = this.__marqueeStart;
+			this.__marqueeStart = null;
+			if (!start) {
+				return;
+			}
+			var moved = this.__marqueeMoved;
+			this.__marqueeMoved = false;
+			if (!moved) {
+				// a plain click on empty space : deselect everything
+				if (this.__iconSelection.length) {
+					this.__clearSelection("icon");
+				}
+				return;
+			}
+			var covered = this.__iconCellsInRect(
+				start.left, start.top, e.getDocumentLeft(), e.getDocumentTop());
+			if (e.isCtrlOrCommandPressed()) {
+				// ctrl+drag : toggle the covered files in the selection
+				var sel = this.__iconSelection.concat();
+				covered.forEach(function (m) {
+					var idx = sel.indexOf(m);
+					if (idx >= 0) {
+						sel.splice(idx, 1);
+					} else {
+						sel.push(m);
+					}
+				}, this);
+				this.__iconSelection = sel;
+			} else {
+				this.__iconSelection = covered.slice();
+			}
+			if (covered.length) {
+				this.__iconSelectionAnchor = covered[0];
+			}
+			this.__iconRefreshSelection();
+			this.__updateSelectionOverlay();
+			this.fireDataEvent("changeSelection",
+				new qx.data.Array(this.getSelectedFiles()));
+		},
+
+		/**
+		* Resizes / repositions the rubber-band overlay to the rectangle
+		* spanned by the drag origin and the current pointer position,
+		* clamped to the visible pane area.
+		* @param startX {Number} document x of the drag origin
+		* @param startY {Number} document y of the drag origin
+		* @param curX {Number} current document x
+		* @param curY {Number} current document y
+		*/
+		__updateIconMarquee : function(startX, startY, curX, curY) {
+			var marquee = this.__iconMarquee;
+			if (!marquee) {
+				return;
+			}
+			var loc = this.__iconScroller.getPane().getContentLocation();
+			if (!loc) {
+				return;
+			}
+			var left = Math.max(Math.min(startX, curX), loc.left);
+			var right = Math.min(Math.max(startX, curX), loc.right);
+			var top = Math.max(Math.min(startY, curY), loc.top);
+			var bottom = Math.min(Math.max(startY, curY), loc.bottom);
+			if (right < left || bottom < top) {
+				marquee.exclude();
+				return;
+			}
+			if (marquee.isExcluded()) {
+				marquee.show();
+			}
+			marquee.setLayoutProperties({
+				left : Math.round(left - loc.left),
+				top : Math.round(top - loc.top),
+				width : Math.round(right - left),
+				height : Math.round(bottom - top)
+			});
+		},
+
+		/**
+		* Returns the files whose icons intersect the rectangle spanned by
+		* the two document points (clamped to the visible pane area)
+		* @param startX {Number} document x of the first corner
+		* @param startY {Number} document y of the first corner
+		* @param endX {Number} document x of the second corner
+		* @param endY {Number} document y of the second corner
+		* @return {Array} the covered file models
+		*/
+		__iconCellsInRect : function(startX, startY, endX, endY) {
+			var pane = this.__iconScroller.getPane();
+			var loc = pane.getContentLocation();
+			if (!loc) {
+				return [];
+			}
+			var left = Math.max(Math.min(startX, endX), loc.left);
+			var right = Math.min(Math.max(startX, endX), loc.right);
+			var top = Math.max(Math.min(startY, endY), loc.top);
+			var bottom = Math.min(Math.max(startY, endY), loc.bottom);
+			if (right < left || bottom < top) {
+				return [];
+			}
+			var rowConfig = pane.getRowConfig();
+			var colConfig = pane.getColumnConfig();
+			var firstRow = rowConfig.getItemAtPosition(
+				pane.getScrollY() + top - loc.top);
+			var lastRow = rowConfig.getItemAtPosition(
+				pane.getScrollY() + bottom - loc.top);
+			var firstCol = colConfig.getItemAtPosition(
+				pane.getScrollX() + left - loc.left);
+			var lastCol = colConfig.getItemAtPosition(
+				pane.getScrollX() + right - loc.left);
+			var rowStart = firstRow ? firstRow.index : 0;
+			var colStart = firstCol ? firstCol.index : 0;
+			var rowEnd = lastRow ? lastRow.index :
+				rowConfig.getItemCount() - 1;
+			var colEnd = lastCol ? lastCol.index :
+				colConfig.getItemCount() - 1;
+			var files = this.__getCurrentFiles();
+			var result = [];
+			for (var r = rowStart; r <= rowEnd; r++) {
+				for (var c = colStart; c <= colEnd; c++) {
+					var model = files[r * this.__iconColumns + c];
+					if (model && result.indexOf(model) === -1) {
+						result.push(model);
+					}
+				}
+			}
+			return result;
+		},
+
+		/**
+		* Deselects every file when the view is clicked on empty pane space
+		* (no file under the pointer : below the grid / list or in a grid
+		* cell without an icon). cellTap only fires when a cell is under
+		* the pointer, so clicks on the view background would otherwise keep
+		* the previous selection alive.
+		* @param e {qx.event.type.Tap} the tap event
+		* @param view {String} "icon" or "list"
+		*/
+		__onEmptyAreaTap : function(e, view) {
+			var marqueeJustEnded = this.__marqueeJustEnded;
+			// always consume the flag so it can never linger across view
+			// switches, but only honor it for the view that owns the marquee :
+			// the rubber-band marquee exists in the icon pane only, so the tap
+			// that directly follows a marquee drag must not wipe the fresh
+			// selection in icon mode, while a list view tap is a brand new
+			// gesture that should always deselect the empty area.
+			this.__marqueeJustEnded = false;
+			if (marqueeJustEnded && view === "icon") {
+				return;
+			}
+			if (this.__marqueeActive) {
+				return;
+			}
+			var pane = view === "list" ?
+				this.__listScroller.getPane() : this.__iconScroller.getPane();
+			var coords = pane.getCellAtPosition(
+				e.getDocumentLeft(), e.getDocumentTop());
+			if (coords) {
+				var model = view === "list" ?
+					this.__listModelAt(coords.row) :
+					this.__iconModelAt(coords.row, coords.column);
+				if (model) {
+					return; // over a file : the cell handler selects it
+				}
+			}
+			var selection = view === "list" ?
+				this.__listSelection : this.__iconSelection;
+			if (selection && selection.length) {
+				this.__clearSelection(view);
+			}
+		},
+
+		/**
+		* Deselects every file when the view is right-clicked on empty pane
+		* space. The cell context menu only fires when a file is under the
+		* pointer, so a right click on the view background would otherwise
+		* keep the previous selection (see {@link #__onEmptyAreaTap}).
+		* @param e {qx.event.type.Mouse} the context menu event
+		* @param view {String} "icon" or "list"
+		*/
+		__onEmptyAreaContextmenu : function(e, view) {
+			var pane = view === "list" ?
+				this.__listScroller.getPane() : this.__iconScroller.getPane();
+			var coords = pane.getCellAtPosition(
+				e.getDocumentLeft(), e.getDocumentTop());
+			if (coords) {
+				var model = view === "list" ?
+					this.__listModelAt(coords.row) :
+					this.__iconModelAt(coords.row, coords.column);
+				if (model) {
+					return; // over a file : the cell context menu handles it
+				}
+			}
+			var selection = view === "list" ?
+				this.__listSelection : this.__iconSelection;
+			if (selection && selection.length) {
+				this.__clearSelection(view);
+			}
+		},
+
+		/**
+		* Clears the selection of the given view and refreshes the selection
+		* visuals (highlights, summary chip) and the changeSelection event
+		* @param view {String} "icon" or "list"
+		*/
+		__clearSelection : function(view) {
+			if (view === "list") {
+				this.__listSelection = [];
+				this.__listSelectionAnchor = null;
+			} else {
+				this.__iconSelection = [];
+				this.__iconSelectionAnchor = null;
+			}
+			if (view === "list") {
+				this.__listRefreshSelection();
+			} else {
+				this.__iconRefreshSelection();
+			}
+			this.__updateSelectionOverlay();
+			this.fireDataEvent("changeSelection",
+				new qx.data.Array(this.getSelectedFiles()));
+		},
+
+		/**
 		* Fired when a drag starts on an icon cell
 		* @param e {qx.event.type.Drag} drag event
 		* @param model {Object} the dragged file model
@@ -1041,6 +1380,15 @@ qx.Class.define("desk.FileBrowser2",
 					e.preventDefault();
 				}
 			});
+			// a left / right click on empty pane space (below the rows)
+			// deselects everything : cellTap / cellContextmenu only fire
+			// when a row is under the pointer
+			pane.addListener("tap", function (e) {
+				this.__onEmptyAreaTap(e, "list");
+			}, this);
+			pane.addListener("contextmenu", function (e) {
+				this.__onEmptyAreaContextmenu(e, "list");
+			}, this);
 			this.__listScroller.addListener("appear", this.__updateListLayout, this);
 			this.__accelerateWheelScroll(this.__listScroller);
 
@@ -3251,6 +3599,82 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
+		* Drops files that no longer exist from the selection after the
+		* current directory has been re-read (e.g. after a file was deleted
+		* or moved away through the browser's own context menu). Entries
+		* that still exist are remapped to the freshly created model
+		* objects, so the highlights and the summary chip stay consistent.
+		*/
+		__pruneSelection : function() {
+			var files = this.__getCurrentFiles();
+			var byName = {};
+			files.forEach(function (f) {
+				byName[f.getFullName()] = f;
+			}, this);
+			var icon = this.__keepSelection(this.__iconSelection, byName);
+			var list = this.__keepSelection(this.__listSelection, byName);
+			var iconNames = this.__iconSelection.map(function (m) {
+				return m.getFullName();
+			}).join("\u0000");
+			var listNames = this.__listSelection.map(function (m) {
+				return m.getFullName();
+			}).join("\u0000");
+			this.__iconSelection = icon;
+			this.__listSelection = list;
+			this.__iconSelectionAnchor = this.__remapAnchor(
+				this.__iconSelectionAnchor, byName, icon);
+			this.__listSelectionAnchor = this.__remapAnchor(
+				this.__listSelectionAnchor, byName, list);
+			var newIconNames = icon.map(function (m) {
+				return m.getFullName();
+			}).join("\u0000");
+			var newListNames = list.map(function (m) {
+				return m.getFullName();
+			}).join("\u0000");
+			this.__iconRefreshSelection();
+			this.__listRefreshSelection();
+			this.__updateSelectionOverlay();
+			if (newIconNames !== iconNames || newListNames !== listNames) {
+				this.fireDataEvent("changeSelection",
+					new qx.data.Array(this.getSelectedFiles()));
+			}
+		},
+
+		/**
+		* Filters a selection to the models that still exist in the current
+		* files (matched by full name) and returns the fresh model objects
+		* @param selection {Array} the selection to filter
+		* @param byName {Map} current files indexed by full name
+		* @return {Array} the kept models
+		*/
+		__keepSelection : function(selection, byName) {
+			var out = [];
+			(selection || []).forEach(function (m) {
+				var cur = byName[m.getFullName()];
+				if (cur && out.indexOf(cur) === -1) {
+					out.push(cur);
+				}
+			}, this);
+			return out;
+		},
+
+		/**
+		* Returns the anchor model for a freshly re-read selection : the
+		* old anchor is kept when it still exists, otherwise the first
+		* selected file becomes the new anchor
+		* @param anchor {Object|null} the previous anchor model
+		* @param byName {Map} current files indexed by full name
+		* @param selection {Array} the fresh selection
+		* @return {Object|null} the anchor model
+		*/
+		__remapAnchor : function(anchor, byName, selection) {
+			if (anchor && byName[anchor.getFullName()]) {
+				return byName[anchor.getFullName()];
+			}
+			return selection.length ? selection[0] : null;
+		},
+
+		/**
 		* populates directory node with contained files
 		* @param node {Object} directory node to populate
 		*/
@@ -3282,6 +3706,8 @@ qx.Class.define("desk.FileBrowser2",
 				// through __getCurrentFiles (filter + hidden files applied)
 				this.__updateIconLayout();
 				this.__updateListLayout();
+				// drop deleted / moved files from the selection
+				this.__pruneSelection();
 			}, this);
 		}
 	}
