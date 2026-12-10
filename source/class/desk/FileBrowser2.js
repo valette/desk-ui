@@ -2577,8 +2577,7 @@ qx.Class.define("desk.FileBrowser2",
 			"download",
 			"view/edit text",
 			"delete",
-			"rename",
-			"properties"
+			"rename"
 		],
 		__stack : null,
 		__displayType : "icon",
@@ -3213,13 +3212,6 @@ qx.Class.define("desk.FileBrowser2",
 			this.addAction("delete", this.__deleteAction, this);
 			this.addAction('rename', this.__renameAction, this);
 			this.addAction('new file', this.__newFileAction, this);
-			this.addAction('properties', function (node) {
-				if (!node) {
-					return; // menu opened on empty pane space
-				}
-				qxl.dialog.Dialog.alert(node.getName() + " : " + node.getSize() + " bytes",
-					null, null, 'Properties');
-			});
 		},
 
 		/**
