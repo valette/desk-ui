@@ -78,6 +78,14 @@ qx.Class.define("desk.FileBrowser2",
 		this.base(arguments);
 		this.__fileBrowsers.push(this);
 
+		// while a context menu is open it covers the empty view space below
+		// the icons and swallows right clicks (see
+		// {@link #__onDocumentContextmenu}) : catch them at the document
+		// level so that a right click on empty view space always deselects
+		qx.event.Registration.addListener(
+			window.document.documentElement, "contextmenu",
+			this.__onDocumentContextmenu, this, true);
+
 		this.setLayout(new qx.ui.layout.VBox(8));
 		this.__standAlone = standAlone || false;
 
@@ -177,6 +185,9 @@ qx.Class.define("desk.FileBrowser2",
 	destruct : function() {
 
 		desk.Actions.getInstance().removeListenerById( this.__actionListener );
+		qx.event.Registration.removeListener(
+			window.document.documentElement, "contextmenu",
+			this.__onDocumentContextmenu, this, true);
 		if ( this.__standAlone ) this.__window.destroy();
 		if ( this.__listLayer ) this.__listLayer.dispose();
 		if ( this.__listView ) this.__listView.dispose();
@@ -906,6 +917,41 @@ qx.Class.define("desk.FileBrowser2",
 		* @param e {qx.event.type.Tap} the tap event
 		* @param view {String} "icon" or "list"
 		*/
+		/**
+		* Document-level context menu listener. While the context menu (opened
+		* by a right click on a file or on an empty cell) is open, qooxdoo's
+		* menu manager keeps it open even when the right click does not land on
+		* a menu button, so qooxdoo never dispatches the click to the view
+		* pane below : the pane "contextmenu" listener (see
+		* {@link #__onEmptyAreaContextmenu}) is not called and the previous
+		* selection is kept. A right click in the empty space below the last
+		* icon row then does nothing (bug). Catching the native contextmenu in
+		* the capture phase (like qooxdoo's own menu manager does for
+		* pointerdown) gives every right click in the view another chance to
+		* deselect, no matter which widget sits on top.
+		* @param e {qx.event.type.Mouse} the native context menu event
+		*/
+		__onDocumentContextmenu : function(e) {
+			var view = this.__displayType;
+			var pane = view === "list" ?
+				this.__listScroller.getPane() : this.__iconScroller.getPane();
+			var loc = pane.getContentLocation();
+			if (!loc) {
+				return; // view not laid out yet
+			}
+			var docX = e.getDocumentLeft();
+			var docY = e.getDocumentTop();
+			if (docX < loc.left || docX > loc.right ||
+				docY < loc.top || docY > loc.bottom) {
+				return; // outside this view : let the pane handle it
+			}
+			// the view area never shows the native browser context menu : a
+			// right click on a file is handled by the cell context menu, a
+			// right click on empty space by the deselect below
+			if (e.preventDefault) e.preventDefault();
+			this.__onEmptyAreaContextmenu(e, view);
+		},
+
 		/**
 		* Deselects every file when the view is left-clicked on empty pane
 		* space. The cell tap only fires when a cell is under the pointer,
