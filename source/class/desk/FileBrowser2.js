@@ -982,9 +982,10 @@ qx.Class.define("desk.FileBrowser2",
 
 		/**
 		* Deselects every file when the view is right-clicked on empty pane
-		* space. The cell context menu only fires when a file is under the
-		* pointer, so a right click on the view background would otherwise
-		* keep the previous selection (see {@link #__onEmptyAreaTap}).
+		* space and opens the context menu at the click point. The cell
+		* context menu only fires when a file is under the pointer, so a
+		* right click on the view background would otherwise keep the
+		* previous selection and show no menu (see {@link #__onEmptyAreaTap}).
 		* @param e {qx.event.type.Mouse} the context menu event
 		* @param view {String} "icon" or "list"
 		*/
@@ -1005,6 +1006,17 @@ qx.Class.define("desk.FileBrowser2",
 				this.__listSelection : this.__iconSelection;
 			if (selection && selection.length) {
 				this.__clearSelection(view);
+			}
+			// open the context menu : its "Show hidden files" entry applies
+			// to the view and the file entries below simply act on the
+			// (now empty, i.e. all) selection
+			this.__updateOpenInNewWindowButton();
+			this.__ensureActionsMenu();
+			if (this.__contextMenu) {
+				this.__contextMenu.openAtPoint({
+					left : e.getDocumentLeft(),
+					top : e.getDocumentTop()
+				});
 			}
 		},
 
@@ -1189,8 +1201,9 @@ qx.Class.define("desk.FileBrowser2",
 				}
 			});
 			// a left / right click on empty pane space (below the rows)
-			// deselects everything : cellTap / cellContextmenu only fire
-			// when a row is under the pointer
+			// deselects everything and the right click also opens the
+			// context menu : cellTap / cellContextmenu only fire when a
+			// row is under the pointer
 			pane.addListener("tap", function (e) {
 				this.__onEmptyAreaTap(e, "list");
 			}, this);
