@@ -3062,7 +3062,10 @@ qx.Class.define("desk.FileBrowser2",
 			var file = node.getFullName();
 			qxl.dialog.Dialog.prompt('enter new file name : ',
 				function (newFile) {
-					if (newFile === null) {
+					// canceling the prompt calls back with no argument
+					// (undefined), so guard against any falsy value : a move
+					// to "dir/undefined" must never happen
+					if (!newFile) {
 						return;
 					}
 					var dir = desk.FileSystem.getFileDirectory(file);
@@ -3088,7 +3091,9 @@ qx.Class.define("desk.FileBrowser2",
 			}
 			qxl.dialog.Dialog.prompt('enter new file name : ',
 				function (baseName) {
-					if (baseName !== null) {
+					// same cancel guard as in __renameAction (the callback
+					// gets no argument on cancel)
+					if (baseName) {
 						desk.FileSystem.writeFile(dir + '/' + baseName, '',
 						function () {
 							this.updateDirectory(dir);
