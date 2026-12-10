@@ -2568,6 +2568,18 @@ qx.Class.define("desk.FileBrowser2",
 		__openInNewWindowButton : null,
 		__contextMenu : null,
 		__actionsMenuBuilt : false,
+		// context menu buttons that need a selected file/directory :
+		// disabled (and their handlers guarded) while the menu is open on
+		// empty pane space and nothing is selected
+		__actionButtons : null,
+		__selectionRequiredActions : [
+			"OOC Volume viewer",
+			"download",
+			"view/edit text",
+			"delete",
+			"rename",
+			"properties"
+		],
 		__stack : null,
 		__displayType : "icon",
 
@@ -2961,6 +2973,9 @@ qx.Class.define("desk.FileBrowser2",
 		* @param node {Object} file node
 		*/
 		__OOCViewAction : function (node) {
+			if (!node) {
+				return; // menu opened on empty pane space : nothing selected
+			}
 			if (!node.getChildren) {
 				new desk.MPR.Viewer(node.getFullName(), {
 					ooc : true,
@@ -2978,6 +2993,9 @@ qx.Class.define("desk.FileBrowser2",
 		* @param node {Object} file node
 		*/
 		__downloadAction : function (node) {
+			if (!node) {
+				return; // menu opened on empty pane space : nothing selected
+			}
 			if (!node.getChildren) {
 				desk.FileSystem.downloadFile( node.getFullName() );
             } else {
@@ -3010,8 +3028,10 @@ qx.Class.define("desk.FileBrowser2",
 		* @param node {Object} file node
 		*/
 		__newDirectoryAction : function (node) {
-			var dir = node.getFullName();
-			if (!node.getChildren) {
+			// menu opened on empty pane space : no node, create in the
+			// directory currently displayed
+			var dir = node ? node.getFullName() : this.__baseDir;
+			if (node && !node.getChildren) {
 				dir = desk.FileSystem.getFileDirectory(dir);
 			}
 			qxl.dialog.Dialog.prompt('Name of the directory to create',
@@ -3032,6 +3052,9 @@ qx.Class.define("desk.FileBrowser2",
 		*/
 		__deleteAction : function (node) {
 			var nodes = this.__getSelectedModels();
+			if (!nodes.length) {
+				return; // nothing selected : nothing to delete, no prompt
+			}
 			var message = 'Are you shure you want to delete those files/directories? \n';
 			var dirs = nodes.map(function (node) {
 				var file = node.getFullName();
@@ -3059,6 +3082,9 @@ qx.Class.define("desk.FileBrowser2",
 		* @param node {Object} file node
 		*/
 		__renameAction : function (node) {
+			if (!node) {
+				return; // menu opened on empty pane space : nothing selected
+			}
 			var file = node.getFullName();
 			qxl.dialog.Dialog.prompt('enter new file name : ',
 				function (newFile) {
@@ -3085,8 +3111,10 @@ qx.Class.define("desk.FileBrowser2",
 		* @param node {Object} file node
 		*/
 		__newFileAction : function (node) {
-			var dir = node.getFullName();
-			if (!node.getChildren) {
+			// menu opened on empty pane space : no node, create in the
+			// directory currently displayed
+			var dir = node ? node.getFullName() : this.__baseDir;
+			if (node && !node.getChildren) {
 				dir = desk.FileSystem.getFileDirectory(dir);
 			}
 			qxl.dialog.Dialog.prompt('enter new file name : ',
@@ -3107,6 +3135,9 @@ qx.Class.define("desk.FileBrowser2",
 		* @param node {Object} file node
 		*/
 		__viewEditAction : function (node) {
+			if (!node) {
+				return; // menu opened on empty pane space : nothing selected
+			}
 			if (!node.getChildren) {
 				desk.Ace.TabbedEditor.open(node.getFullName());;
 			}
@@ -3129,9 +3160,15 @@ qx.Class.define("desk.FileBrowser2",
 			}, this);
 			menu.add(hideButton);
 
+			this.__actionButtons = [];
+
 			// the default "open" button
 			var openButton = new qx.ui.menu.Button("Open");
 			openButton.addListener("execute", this.__openSelected, this);
+			this.__actionButtons.push({
+				button : openButton,
+				selectionRequired : true
+			});
 
 			menu.addSeparator();
 			menu.add(openButton);
@@ -3146,8 +3183,12 @@ qx.Class.define("desk.FileBrowser2",
 					this.__openInNewWindow(node.getFullName());
 				}
 			}, this);
-			// refresh its enabled state each time the menu is displayed
-			menu.addListener("appear", this.__updateOpenInNewWindowButton, this);
+			// refresh the enabled state of the selection-dependent entries
+			// each time the menu is displayed
+			menu.addListener("appear", function () {
+				this.__updateOpenInNewWindowButton();
+				this.__updateSelectionRequiredButtons();
+			}, this);
 			menu.add(this.__openInNewWindowButton);
 			menu.addSeparator();
 
@@ -3173,6 +3214,9 @@ qx.Class.define("desk.FileBrowser2",
 			this.addAction('rename', this.__renameAction, this);
 			this.addAction('new file', this.__newFileAction, this);
 			this.addAction('properties', function (node) {
+				if (!node) {
+					return; // menu opened on empty pane space
+				}
 				qxl.dialog.Dialog.alert(node.getName() + " : " + node.getSize() + " bytes",
 					null, null, 'Properties');
 			});
@@ -3189,6 +3233,27 @@ qx.Class.define("desk.FileBrowser2",
 			var node = this.__getSelectedModel();
 			this.__openInNewWindowButton.setEnabled(
 				!!(node && node.getChildren));
+		},
+
+		/**
+		* Enables/disables the context menu entries that act on a selected
+		* file/directory : they do nothing useful while the menu is open on
+		* empty pane space (no selection), so they are shown grayed out
+		* instead of prompting with an empty selection (see the guards in
+		* __renameAction / __deleteAction / ...)
+		*/
+		__updateSelectionRequiredButtons : function () {
+			if (!this.__actionButtons) {
+				return;
+			}
+			var empty = this.getSelectedFiles().length === 0;
+			this.__actionButtons.forEach(
+				function (entry) {
+					if (entry.selectionRequired) {
+						entry.button.setEnabled(!empty);
+					}
+				}
+			);
 		},
 
 		/**
@@ -3273,6 +3338,11 @@ qx.Class.define("desk.FileBrowser2",
 			var button = new qx.ui.menu.Button(actionName);
 			button.setUserData("fileBrowser", this);
 			button.setUserData("actionName", actionName);
+			this.__actionButtons.push({
+				button : button,
+				selectionRequired :
+					this.__selectionRequiredActions.indexOf(actionName) !== -1
+			});
 			button.addListener("execute", function (e) {
 				var fileBrowser = button.getUserData("fileBrowser");
 				var actionName = button.getUserData("actionName");
