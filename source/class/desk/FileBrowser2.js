@@ -928,7 +928,10 @@ qx.Class.define("desk.FileBrowser2",
 		* icon row then does nothing (bug). Catching the native contextmenu in
 		* the capture phase (like qooxdoo's own menu manager does for
 		* pointerdown) gives every right click in the view another chance to
-		* deselect, no matter which widget sits on top.
+		* deselect, no matter which widget sits on top. The click is only
+		* taken over when it belongs to this browser : the widget under the
+		* pointer must be part of the browser (or of its own open context
+		* menu), otherwise another window is on top and keeps its click.
 		* @param e {qx.event.type.Mouse} the native context menu event
 		*/
 		__onDocumentContextmenu : function(e) {
@@ -944,6 +947,20 @@ qx.Class.define("desk.FileBrowser2",
 			if (docX < loc.left || docX > loc.right ||
 				docY < loc.top || docY > loc.bottom) {
 				return; // outside this view : let the pane handle it
+			}
+			// Reject right clicks that do not belong to this browser : when
+			// another window (3D viewer, terminal, ...) overlaps the view, the
+			// widget under the pointer belongs to that window, and this
+			// browser must not pop up its own context menu over it. The only
+			// widget allowed to cover the view is this browser's own context
+			// menu (see the comment at the top of this method).
+			var under = document.elementFromPoint(docX, docY);
+			var widget = under && qx.ui.core.Widget.getWidgetByElement(under);
+			var menu = this.__contextMenu;
+			if (!widget ||
+				(!qx.ui.core.Widget.contains(this, widget) &&
+				 !(menu && qx.ui.core.Widget.contains(menu, widget)))) {
+				return; // another window is on top at the click point
 			}
 			// the view area never shows the native browser context menu : a
 			// right click on a file is handled by the cell context menu, a

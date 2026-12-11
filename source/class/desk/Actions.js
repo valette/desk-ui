@@ -42,7 +42,7 @@ qx.Class.define("desk.Actions",
 			this.__createDisconnectContainer();
 			deskWeb.Actions.connect().then( () => {
 
-				deskWeb.Actions.getSocket().on("actions updated", this.__setSettings, this);
+				deskWeb.Actions.getSocket().on("actions updated", this.__setSettings.bind(this));
 				this.__setSettings( deskWeb.Actions.getSettings() );
 
 				// add already running actions
