@@ -3160,6 +3160,47 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
+		* Copies the server-relative path(s) of the current selection to the
+		* clipboard. When several files are selected each path is copied on
+		* its own line.
+		* @param node {Object} file node (unused, selection is used instead)
+		*/
+		__copyPathAction : function (node) {
+			var paths = this.getSelectedFiles();
+			if (!paths.length) {
+				return; // menu opened on empty pane space : nothing selected
+			}
+			this.__copyToClipboard(paths.join('\n'));
+		},
+
+		/**
+		* Copies text to the system clipboard. Uses the async clipboard API
+		* (available on secure contexts such as this one) and falls back to
+		* a hidden textarea + legacy execCommand where it is not present.
+		* @param text {String} the text to copy
+		*/
+		__copyToClipboard : function (text) {
+			if (navigator.clipboard && navigator.clipboard.writeText) {
+				navigator.clipboard.writeText(text);
+				return;
+			}
+			var textarea = document.createElement("textarea");
+			textarea.value = text;
+			textarea.setAttribute("readonly", "");
+			textarea.style.position = "fixed";
+			textarea.style.top = "-1000px";
+			textarea.style.opacity = "0";
+			document.body.appendChild(textarea);
+			textarea.select();
+			try {
+				document.execCommand("copy");
+			} catch (err) {
+				// nothing more we can do : the copy simply fails
+			}
+			document.body.removeChild(textarea);
+		},
+
+		/**
 		* Creates he default menu
 		*/
 		__createDefaultStaticActions : function () {
@@ -3206,6 +3247,16 @@ qx.Class.define("desk.FileBrowser2",
 				this.__updateSelectionRequiredButtons();
 			}, this);
 			menu.add(this.__openInNewWindowButton);
+
+			// "copy path" : copies the server-relative path(s) of the
+			// current selection to the clipboard (see __copyPathAction)
+			var copyPathButton = new qx.ui.menu.Button("copy path");
+			copyPathButton.addListener("execute", this.__copyPathAction, this);
+			this.__actionButtons.push({
+				button : copyPathButton,
+				selectionRequired : true
+			});
+			menu.add(copyPathButton);
 			menu.addSeparator();
 
 			this.__actionButton = new qx.ui.menu.Button("Actions");
