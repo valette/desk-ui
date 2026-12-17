@@ -2901,6 +2901,8 @@ qx.Class.define("desk.FileBrowser2",
 					desk.Ace.TabbedEditor.open(file);
 				}
 				break;
+			case 'html':
+				window.open( desk.FileSystem.getFileURL( file ), '_blank' ).focus();				
 			case 'log':
 			case 'txt':
 			case 'md':
