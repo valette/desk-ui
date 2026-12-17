@@ -55,8 +55,8 @@
     "updateAll": "rm -rf node_modules && git pull && npm install && npm run buildClean"
   },
   "allowScripts": {
-    "@qooxdoo/framework@7.9.3": true,
     "core-js-bundle@3.40.0": true,
-    "metalsmith@2.6.3": true
+    "metalsmith@2.6.3": true,
+    "@qooxdoo/framework@7.9.4": true
   }
 }
