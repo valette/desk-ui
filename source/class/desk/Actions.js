@@ -37,12 +37,12 @@ qx.Class.define("desk.Actions",
 		dw.on('action started', this.__onActionStarted, this);
 		dw.on('action finished', this.__onActionEnd, this);
 		dw.on('disconnect', this.__onDisconnect, this);
+		dw.on('actions updated', this.__setSettings, this);
 
 		if ( typeof desk_startup_script !== "string" ) {
 			this.__createDisconnectContainer();
 			deskWeb.Actions.connect().then( () => {
 
-				deskWeb.Actions.getSocket().on("actions updated", this.__setSettings.bind(this));
 				this.__setSettings( deskWeb.Actions.getSettings() );
 
 				// add already running actions
@@ -192,7 +192,7 @@ qx.Class.define("desk.Actions",
 
 		/**
 		* Returns the engine on top of which desk-ui is running.
-		* Possible values are : node, static
+		* Possible values are : node, electron, nw, static
 		* @return {String} engine
 		*/
 		getEngine : function () {
@@ -243,7 +243,7 @@ qx.Class.define("desk.Actions",
 		* @param value {Boolean} value
 		*/
 		__setEmitLog : function (value) {
-			deskWeb.Actions.getSocket()?.emit('setEmitLog', value);
+			deskWeb.Actions.setEmitLog( value );
 		},
 
 		/**

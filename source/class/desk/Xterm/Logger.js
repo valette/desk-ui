@@ -12,7 +12,9 @@ qx.Class.define("desk.Xterm.Logger", {
 	construct : function () {
 
 		this.base(arguments);
-		this.__chalk = new ( require( 'chalk' ).Instance )( { level: 3 } );
+		const chalkMod = require( 'chalk' );
+		const Chalk = chalkMod.Chalk || chalkMod.Instance;
+		this.__chalk = new Chalk( { level: 3 } );
 
 	},
 

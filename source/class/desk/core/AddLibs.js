@@ -74,7 +74,7 @@ qx.Class.define( "desk.core.AddLibs",
 
 		const libs = [
 
-			{ chalk : "chalk", subField : "chalk" }, { events : "EventEmitter" },
+			{ chalk : "chalk", subField : [ "chalk", "default" ] }, { events : "EventEmitter" },
 			"heap", { heap : "Heap" }, { kdt : "kdTree" },
 			"numeric", { "random-js" : "randomJS" }, "jstat", { "chroma-js" : "chroma", subField: "default" },
 			"d3", { "billboard.js" : "c3", subField : "bb" },
@@ -114,7 +114,15 @@ qx.Class.define( "desk.core.AddLibs",
 					if ( library ) return library;
 					const required = require( lib );
 					if ( !library ) library = required;
-					if ( obj.subField ) library =  library[ obj.subField ];
+					if ( obj.subField ) {
+						const fields = Array.isArray( obj.subField ) ? obj.subField : [ obj.subField ];
+						for ( const field of fields ) {
+							if ( library && library[ field ] !== undefined ) {
+								library = library[ field ];
+								break;
+							}
+						}
+					}
 					if ( obj.shim ) obj.shim( library );
 					return library;
 
