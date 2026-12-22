@@ -10,7 +10,7 @@
   },
   "main": "build/index.html",
   "dependencies": {
-    "desk-web": "^0.2.1",
+    "desk-web": "^0.3.0",
     "fs-extra": "11.4.1",
     "shelljs": "0.10.0"
   },
