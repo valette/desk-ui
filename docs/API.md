@@ -61,9 +61,9 @@ This document provides a comprehensive reference for all public classes, singlet
 - Initializes `desk.Actions.initAsync()`.
 - Hides the initial HTML loading splash screen (`#loading`).
 - Checks URL parameters for auto-execution:
-  - If `noauto` is not present, attempts to run `desk_startup_script` or `code/init.js`.
-  - If URL contains `?script=path/to/script.js`, runs that script.
-  - Otherwise, opens a root `desk.FileBrowser` in standalone mode.
+  - If `noauto` is not present, attempts to run `desk_startup_script` or `code/init.js` (and returns early if one is found).
+  - Otherwise, if the URL contains `?script=path/to/script.js`, runs that script (only append `&noauto=1` if `code/init.js` exists).
+  - Otherwise, opens a root `desk.FileBrowser2` in standalone mode.
 
 ---
 
