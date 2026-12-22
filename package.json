@@ -10,7 +10,7 @@
   },
   "main": "build/index.html",
   "dependencies": {
-    "desk-web": "^0.3.0",
+    "desk-web": "^0.3.1",
     "fs-extra": "11.4.1",
     "shelljs": "0.10.0"
   },
@@ -32,7 +32,7 @@
     "numeric": "1.2.6",
     "operative": "0.4.6",
     "papaya-viewer": "1.0.1455",
-    "qx-rs": "^0.1.6",
+    "qx-rs": "^0.1.8",
     "random-js": "2.1.0",
     "socket.io-client": "4.8.4",
     "three": "0.188.0"
