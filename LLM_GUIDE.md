@@ -291,27 +291,33 @@ destruct : function () {
 
 Commands must be executed from the repository root:
 
-1. **Development compilation with watch mode**:
+1. **Development compilation with watch mode (`qx-rs`)**:
    ```bash
    npm run dev
    ```
-2. **One-shot source compilation**:
+   *(Fallback using the standard Qooxdoo CLI: `npm run dev:qx`)*
+2. **Development watch + local HTTP server (`qx-rs`)**:
    ```bash
-   npx qx compile --target source
+   npx qx-rs serve
    ```
-3. **Building both source and production targets**:
+3. **One-shot source compilation**:
+   ```bash
+   npx qx-rs compile --target source
+   ```
+4. **Building both source and production targets (`qx-rs`)**:
    ```bash
    npm run compile
    ```
-4. **Fixing bundled CSS assets (Billboard & xterm)**:
+   *(Fallback: `npm run compile:qx`; deploy fallback: `npm run deploy:qx`)*
+5. **Fixing bundled CSS assets (Billboard & xterm)**:
    ```bash
    npm run fixCss
    ```
-5. **Rebuilding Web Workers (`SlicerWorker`, `CTMWorkerBundle`)**:
+6. **Rebuilding Web Workers (`SlicerWorker`, `CTMWorkerBundle`)**:
    ```bash
    npm run buildWorkers
    ```
-6. **Compiling Qooxdoo API Viewer**:
+7. **Compiling Qooxdoo API Viewer**:
    ```bash
-   npx qx compile --app-name=apiviewer
+   npx qx-rs compile --app-name=apiviewer
    ```

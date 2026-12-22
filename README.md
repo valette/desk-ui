@@ -110,21 +110,26 @@ npm run build
 ## 🛠 Development Workflow
 
 ```bash
-# 1. Start Qooxdoo compiler in watch mode (recompiles on source changes):
+# 1. Start qx-rs compiler in watch mode (recompiles on source changes):
 npm run dev
 
-# 2. Recompile source target once:
-npx qx compile --target source
+# 2. Watch + local HTTP dev server (via qx-rs):
+npx qx-rs serve
 
-# 3. Compile interactive Qooxdoo API viewer:
-npx qx compile --app-name=apiviewer
+# 3. Recompile source target once:
+npx qx-rs compile --target source
 
-# 4. Rebuild Web Workers (SlicerWorker, CTMWorkerBundle):
+# 4. Compile interactive Qooxdoo API viewer:
+npx qx-rs compile --app-name=apiviewer
+
+# 5. Rebuild Web Workers (SlicerWorker, CTMWorkerBundle):
 npm run buildWorkers
 
-# 5. Fix/copy bundled third-party CSS assets:
+# 6. Fix/copy bundled third-party CSS assets:
 npm run fixCss
 ```
+
+> **Note:** Compilation and deployment use the Rust [`qx-rs`](https://github.com/valette/qx-rs) compiler by default. Legacy Qooxdoo CLI equivalents are available via `npm run dev:qx`, `npm run compile:qx`, and `npm run deploy:qx`.
 
 ---
 

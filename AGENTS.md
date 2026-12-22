@@ -27,10 +27,12 @@
 - `THREE`, `_` (lodash), `async`, `chroma`, `d3`, `bb`/`c3`, `jstat`, `numeric`, `randomJS`, `MHD`.
 
 ## Build & Test Commands
-- Dev watch mode: `npm run dev`
-- Build source target: `npx qx compile --target source`
-- Full compile: `npm run compile`
+- Dev watch mode (`qx-rs`): `npm run dev` (fallback: `npm run dev:qx`)
+- Dev watch + local HTTP server: `npx qx-rs serve`
+- Build source target: `npx qx-rs compile --target source`
+- Full compile (`qx-rs`): `npm run compile` (fallback: `npm run compile:qx`)
+- Deploy (`qx-rs`): `npm run deploy` (fallback: `npm run deploy:qx`)
 - Assets & Workers: `npm run fixCss && npm run buildWorkers`
-- API Viewer build: `npx qx compile --app-name=apiviewer`
+- API Viewer build: `npx qx-rs compile --app-name=apiviewer`
 
 For extensive documentation, see [LLM_GUIDE.md](LLM_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/API.md](docs/API.md).
