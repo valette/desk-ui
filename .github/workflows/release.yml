@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish package to npm"
+        type: boolean
+        default: false
+
+jobs:
+  publish:
+    name: Build and publish to npm
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Ensure npm supports Trusted Publishing (OIDC)
+        run: npm install -g npm@latest
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build desk-ui
+        run: |
+          npm run fixCss
+          npm run buildWorkers
+          npx qx pkg update
+          npx qx pkg install
+          npm run compile
+          npm run deploy
+
+      - name: Sync package version from git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "Setting package version to ${VERSION}"
+          node -e '
+            const fs = require("fs");
+            const ver = process.argv[1];
+            const f = "package.json";
+            const j = JSON.parse(fs.readFileSync(f, "utf8"));
+            j.version = ver;
+            fs.writeFileSync(f, JSON.stringify(j, null, 2) + "\n");
+          ' "${VERSION}"
+
+      - name: Publish to npm
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="$(node -p "require('./package.json').version")"
+          if npm view "desk-ui@${ver}" version >/dev/null 2>&1; then
+            echo "desk-ui@${ver} is already published on npm; skipping."
+            exit 0
+          fi
+          echo "Publishing desk-ui@${ver}..."
+          npm publish --provenance --access public
