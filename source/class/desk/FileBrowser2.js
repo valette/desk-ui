@@ -888,12 +888,18 @@ qx.Class.define("desk.FileBrowser2",
 		__onIconContextmenu : function(e) {
 			var model = this.__iconModelAt(e.getRow(), e.getColumn());
 			if (model) {
-				this.__iconSelection = [model];
-				this.__iconSelectionAnchor = model;
-				this.__iconRefreshSelection();
-				this.__updateSelectionOverlay();
-				this.fireDataEvent("changeSelection",
-					new qx.data.Array(this.getSelectedFiles()));
+				// if the right-clicked file is already part of the current
+				// (possibly multi-)selection, keep the whole selection alive ;
+				// otherwise collapse it to just the clicked file (GNOME Files
+				// behavior)
+				if (this.__iconSelection.indexOf(model) === -1) {
+					this.__iconSelection = [model];
+					this.__iconSelectionAnchor = model;
+					this.__iconRefreshSelection();
+					this.__updateSelectionOverlay();
+					this.fireDataEvent("changeSelection",
+						new qx.data.Array(this.getSelectedFiles()));
+				}
 			}
 			// enable/disable "open in new window" for the clicked item even
 			// when the menu is already open (no "appear" event to rely on)
@@ -1850,12 +1856,18 @@ qx.Class.define("desk.FileBrowser2",
 		__onListContextmenu : function(e) {
 			var model = this.__listModelAt(e.getRow());
 			if (model) {
-				this.__listSelection = [model];
-				this.__listSelectionAnchor = model;
-				this.__listRefreshSelection();
-				this.__updateSelectionOverlay();
-				this.fireDataEvent("changeSelection",
-					new qx.data.Array(this.getSelectedFiles()));
+				// if the right-clicked file is already part of the current
+				// (possibly multi-)selection, keep the whole selection alive ;
+				// otherwise collapse it to just the clicked file (GNOME Files
+				// behavior)
+				if (this.__listSelection.indexOf(model) === -1) {
+					this.__listSelection = [model];
+					this.__listSelectionAnchor = model;
+					this.__listRefreshSelection();
+					this.__updateSelectionOverlay();
+					this.fireDataEvent("changeSelection",
+						new qx.data.Array(this.getSelectedFiles()));
+				}
 			}
 			// enable/disable "open in new window" for the clicked item even
 			// when the menu is already open (no "appear" event to rely on)
