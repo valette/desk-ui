@@ -55,7 +55,12 @@
  * (double-clicking a *.js file when permissions allow), or by requiring it
  * from code/init.js, then simply use the class from the console or any script.
  *
- * @ignore (async.each)
+ * @ignore (async.*)
+ * @ignore (_.indexOf)
+ * @ignore (_.throttle)
+ * @ignore (_.some)
+ * @ignore (_.find)
+ * @ignore (_.uniq)
  * ============================================================================
  */
 
