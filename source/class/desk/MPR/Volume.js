@@ -416,6 +416,10 @@ qx.Class.define("desk.MPR.Volume",
 				} else {
 					x = event.getScreenLeft();
 					y = event.getScreenTop();
+					// suspend the volume-row drag & drop while dragging
+					// brightness/contrast, otherwise its feedback icon
+					// (qx.ui.core.DragDropCursor) follows the pointer
+					this.setDraggable(false);
 				}
 			} );
 
@@ -436,6 +440,13 @@ qx.Class.define("desk.MPR.Volume",
 					slice.setBrightnessAndContrast(brightness,contrast);
 
 			} );
+
+			// the button captures the pointer while pressed, so both events
+			// fire reliably (also when released off the button) and the row
+			// drag & drop is re-enabled
+			button.addListener( "pointerup", () => this.setDraggable(true) );
+			button.addListener( "pointercancel", () => this.setDraggable(true) );
+
 			return button;
 		},
 
@@ -456,6 +467,13 @@ qx.Class.define("desk.MPR.Volume",
 			this.addListener("changeVolumeOpacity", e => {
 				slider.setValue( Math.round( e.getData() * 100 ) );
 			} );
+
+			// same as the brightness/contrast button: suspend the volume-row
+			// drag & drop while operating the slider (the slider captures the
+			// pointer, so pointerup/losecapture always fire to re-enable it)
+			slider.addListener( "pointerdown", () => this.setDraggable(false) );
+			slider.addListener( "pointerup", () => this.setDraggable(true) );
+			slider.addListener( "losecapture", () => this.setDraggable(true) );
 
 			return slider;
 
@@ -569,7 +587,15 @@ qx.Class.define("desk.MPR.Volume",
 			appearanceMenu.add(contrastButton);
 
 			qx.util.DisposeUtil.disposeTriggeredBy(menu, this);
-			this.__optionsButton = new qx.ui.form.MenuButton( null, "icon/16/categories/system.png", menu );
+			const button = this.__optionsButton = new qx.ui.form.MenuButton( null, "icon/16/categories/system.png", menu );
+
+			// same as the brightness/contrast button : suspend the volume-row
+			// drag & drop while the button is pressed (MenuButton captures the
+			// pointer on press, so pointerup always fires to re-enable it)
+			button.addListener( "pointerdown", () => this.setDraggable(false) );
+			button.addListener( "pointerup", () => this.setDraggable(true) );
+			button.addListener( "pointercancel", () => this.setDraggable(true) );
+
 			return this.__optionsButton;
 
 		},
