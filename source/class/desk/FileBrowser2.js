@@ -565,7 +565,10 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
-		* Returns the icon resource for a file model (48px icons)
+		* Returns the icon resource for a file model in the icon view.
+		* The icon cells display the image in a fixed 56x56 box with
+		* "scale", so the custom icons are provided as 56px bitmaps
+		* (with @2x retina variants) and never scaled up.
 		* @param model {Object} the file model
 		* @return {String} icon resource name
 		*/
@@ -583,7 +586,7 @@ qx.Class.define("desk.FileBrowser2",
 			case "obj":
 			case "stl":
 			case "ctm":
-				image = "desk/tris.png";
+				image = "desk/tris-56.png";
 				break;
 			// medical / raster images (custom image icon)
 			case "mha":
@@ -594,12 +597,12 @@ qx.Class.define("desk.FileBrowser2",
 			case "hdr":
 			case "tif":
 			case "nii":
-				image = "desk/img.png";
+				image = "desk/img-56.png";
 				break;
 			// .nii.gz is a compressed image, any other .gz is an archive
 			case "gz" :
 				image = name.toLowerCase().split( "." ).slice( -2 ).join( "." ) === "nii.gz" ?
-					"desk/img.png" : "icon/48/mimetypes/archive.png";
+					"desk/img-56.png" : "icon/48/mimetypes/archive.png";
 				break;
 			// archives
 			case "zip":
@@ -1428,7 +1431,10 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
-		* Returns the list row icon resource for a file model (22px icons)
+		* Returns the list row icon resource for a file model.
+		* List rows display the image in a fixed 22x22 box with "scale", so
+		* the custom icons are provided as 22px bitmaps (with @2x retina
+		* variants) and never scaled up.
 		* @param model {Object} the file model
 		* @return {String} icon resource name
 		*/
@@ -1446,7 +1452,7 @@ qx.Class.define("desk.FileBrowser2",
 			case "obj":
 			case "stl":
 			case "ctm":
-				image = "desk/tris.png";
+				image = "desk/tris-22.png";
 				break;
 			// medical / raster images (custom image icon)
 			case "mha":
@@ -1457,12 +1463,12 @@ qx.Class.define("desk.FileBrowser2",
 			case "hdr":
 			case "tif":
 			case "nii":
-				image = "desk/img.png";
+				image = "desk/img-22.png";
 				break;
 			// .nii.gz is a compressed image, any other .gz is an archive
 			case "gz" :
 				image = name.toLowerCase().split( "." ).slice( -2 ).join( "." ) === "nii.gz" ?
-					"desk/img.png" : "icon/22/mimetypes/archive.png";
+					"desk/img-22.png" : "icon/22/mimetypes/archive.png";
 				break;
 			// archives
 			case "zip":
