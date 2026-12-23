@@ -32,7 +32,11 @@
  *     The header bar only spans this right-hand column, while the "Places"
  *     sidebar fills the whole window height ; the filter filters folders
  *     as well as files and the [Refresh] button re-reads the current
- *     directory.
+ *     directory. The sidebar is separated from the file list by a split
+ *     pane : drag the splitter to resize it, or collapse it with the
+ *     arrow at the right end of the "Places" header (or a double-click
+ *     on the splitter). While collapsed, a slim "Places" tab pinned at
+ *     the left edge of the window brings the sidebar back.
  *   - List display : the contents of the current directory are shown as a
  *     flat virtual list (only the visible rows are realized), with three
  *     columns : name, size and modification date. Clicking a column header
@@ -141,17 +145,62 @@ qx.Class.define("desk.FileBrowser2",
 			// spans the whole height of the window, and on the right a
 			// column holding the header bar (which thus only spans the file
 			// list, not the sidebar), the view (icon grid / list) and the
-			// filter bar stuck at the bottom, under the view.
-			var body = new qx.ui.container.Composite();
-			body.setLayout(new qx.ui.layout.HBox(0));
+			// filter bar stuck at the bottom, under the view. The two parts
+			// are separated by a split pane : the sidebar can be resized by
+			// dragging the splitter, and collapsed with the arrow at the
+			// right end of the "Places" header (or a double-click on the
+			// splitter). The surrounding Dock holds a slim "Places" tab that
+			// is pinned at the left edge of the window whenever the sidebar
+			// is collapsed, giving a visible handle to restore it.
+			var body = new qx.ui.splitpane.Pane("horizontal");
 			var right = new qx.ui.container.Composite();
 			right.setLayout(new qx.ui.layout.VBox(0));
 			right.add(this.__toolBar);
 			right.add(this.__stack, {flex : 1});
 			right.add(this.__filterBox);
-			body.add(this.__getShortcutsContainer());
-			body.add(right, {flex : 1});
-			this.add(body, {flex : 1});
+			this.__sidebar = this.__getShortcutsContainer();
+			body.add(this.__sidebar, 0);
+			body.add(right, 1);
+			// double-clicking the splitter also folds the sidebar away
+			body.getBlocker().addListener("dbltap", function () {
+				this.__setSidebarVisible(!this.__sidebarVisible);
+			}, this);
+			var dock = new qx.ui.container.Composite();
+			dock.setLayout(new qx.ui.layout.Dock());
+			// the slim "Places" tab : a full-height strip pinned on the west
+			// (left) edge, shown only while the sidebar is collapsed
+			var tab = this.__sidebarTab = new qx.ui.container.Composite();
+			tab.set({
+				width : 30,
+				backgroundColor : "#f2f1ef",
+				decorator : new qx.ui.decoration.Decorator().set({
+					widthRight : 1,
+					style : "solid",
+					color : "#d5d4d2"
+				})
+			});
+			var tabLayout = new qx.ui.layout.VBox(0);
+			tab.setLayout(tabLayout);
+			var tabButton = new qx.ui.toolbar.Button(null,
+				"icon/22/actions/go-next.png");
+			tabButton.set({
+				margin : [10, 0],
+				width : 28,
+				height : 28,
+				alignX : "center",
+				toolTipText : "Show the Places sidebar"
+			});
+			tabButton.addListener("execute", function () {
+				this.__setSidebarVisible(true);
+			}, this);
+			// the arrow sits at the top of the strip, where the "Places"
+			// header would be ; the spacer fills the rest of the height
+			tab.add(tabButton, {flex : 0});
+			tab.add(new qx.ui.core.Spacer(), {flex : 1});
+			tab.exclude();
+			dock.add(tab, {edge : "west"});
+			dock.add(body, {edge : "center"});
+			this.add(dock, {flex : 1});
 		} else {
 			this.add(this.__toolBar);
 			this.add(this.__stack, {flex : 1});
@@ -1915,6 +1964,15 @@ qx.Class.define("desk.FileBrowser2",
 		// single toggle : switches between the icon and the list display
 		// (its label always shows the view a click switches to)
 		__viewToggle : null,
+		// "Places" sidebar : collapsed/restored with the arrow in the sidebar
+		// header (or a double-click on the splitter) and resized by dragging
+		// the splitter. __sidebarLastWidth remembers the width to restore when
+		// the sidebar is shown again ; __sidebarTab is the slim "Places" tab
+		// pinned at the left edge of the window while the sidebar is hidden.
+		__sidebar : null,
+		__sidebarVisible : true,
+		__sidebarLastWidth : 180,
+		__sidebarTab : null,
 		// directory history : the visited directories and the pointer to the
 		// current one (the "Back" / "Forward" buttons walk this list). Each
 		// entry holds {dir, iconY, listY} : the directory path plus the saved
@@ -2141,6 +2199,38 @@ qx.Class.define("desk.FileBrowser2",
 		*/
 		getToolBar : function() {
 			return this.__toolBar;
+		},
+
+		/**
+		* Shows or hides the "Places" sidebar (standalone layout only).
+		* Collapsing sets the sidebar to 0-width and excludes it, so the
+		* file list takes over the whole window and the splitter disappears ;
+		* expanding restores the width the sidebar had before it was hidden.
+		* While collapsed the slim "Places" tab pinned at the left edge of
+		* the window is shown, giving a visible, always-available handle to
+		* restore the sidebar.
+		* @param visible {Boolean} true to show the sidebar
+		*/
+		__setSidebarVisible : function(visible) {
+			if (visible === this.__sidebarVisible || !this.__sidebar) {
+				return;
+			}
+			this.__sidebarVisible = visible;
+			if (visible) {
+				this.__sidebar.setWidth(this.__sidebarLastWidth);
+				this.__sidebar.show();
+				if (this.__sidebarTab) {
+					this.__sidebarTab.exclude();
+				}
+			} else {
+				this.__sidebarLastWidth = this.__sidebar.getWidth() ||
+					this.__sidebarLastWidth;
+				this.__sidebar.setWidth(0);
+				this.__sidebar.exclude();
+				if (this.__sidebarTab) {
+					this.__sidebarTab.show();
+				}
+			}
 		},
 
 		/**
@@ -2679,13 +2769,31 @@ qx.Class.define("desk.FileBrowser2",
 				})
 			});
 
-			// "Places" header
-			var header = new qx.ui.basic.Label("Places");
-			header.set({
+			// "Places" header : the collapse arrow sticks to the left edge of
+			// the pane, with the "Places" label right of it. The arrow is a
+			// flat icon button (matching the toolbar's nav buttons).
+			var header = new qx.ui.container.Composite();
+			var headerLayout = new qx.ui.layout.HBox();
+			headerLayout.setAlignY("middle");
+			header.setLayout(headerLayout);
+			header.set({padding : [10, 6, 6, 8]});
+			var hideButton = new qx.ui.toolbar.Button(null,
+				"icon/22/actions/go-previous.png");
+			hideButton.set({
+				marginLeft : 0,
+				toolTipText : "Hide the Places sidebar"
+			});
+			hideButton.addListener("execute", function () {
+				this.__setSidebarVisible(false);
+			}, this);
+			header.add(hideButton);
+			var headerLabel = new qx.ui.basic.Label("Places");
+			headerLabel.set({
 				font : "bold",
-				padding : [12, 12, 8, 12],
+				marginLeft : 6,
 				textColor : "#555555"
 			});
+			header.add(headerLabel);
 			sidebar.add(header);
 
 			// scrollable list of the places
