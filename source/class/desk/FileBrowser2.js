@@ -16,7 +16,9 @@
  * new window. Clicking the empty space right of the segments (or the "v"
  * arrow) switches the bar to a plain text field for typing a directory
  * path (Enter navigates there, Esc cancels). The Back / Forward buttons
- * walk the navigation history like a web browser. The single button at
+ * walk the navigation history like a web browser. Each history entry also
+ * recalls the vertical scroll position the directory was last shown at.
+ * The single button at
  * the bar's right end toggles between the two display types. In very
  * narrow windows the location bar scrolls horizontally instead of
  * forcing a minimum width on the header bar.
@@ -1914,7 +1916,10 @@ qx.Class.define("desk.FileBrowser2",
 		// (its label always shows the view a click switches to)
 		__viewToggle : null,
 		// directory history : the visited directories and the pointer to the
-		// current one (the "Back" / "Forward" buttons walk this list)
+		// current one (the "Back" / "Forward" buttons walk this list). Each
+		// entry holds {dir, iconY, listY} : the directory path plus the saved
+		// vertical scroll position of the icon view (iconY) and of the list
+		// view (listY), so navigating back/forward also recalls the scroll.
 		__pathHistory : [],
 		__pathHistoryIndex : -1,
 		// GNOME-like location bar : the breadcrumb segments in a horizontal
@@ -2822,9 +2827,61 @@ qx.Class.define("desk.FileBrowser2",
 		},
 
 		/**
+		* Saves the current vertical scroll position (pixel offset) of both
+		* display views into the history entry of the directory currently
+		* displayed, so that "Back" / "Forward" (and any other navigation
+		* away) can recall it. Each history entry keeps its own icon-view and
+		* list-view scroll position independently, so the position is
+		* restored no matter which display type is active on return.
+		*/
+		__saveScroll : function () {
+			if (this.__pathHistoryIndex < 0) {
+				return;
+			}
+			var entry = this.__pathHistory[this.__pathHistoryIndex];
+			if (!entry) {
+				return;
+			}
+			entry.iconY = this.__iconScroller ?
+				(this.__iconScroller.getScrollY() || 0) : 0;
+			entry.listY = this.__listScroller ?
+				(this.__listScroller.getScrollY() || 0) : 0;
+		},
+
+		/**
+		* Restores the saved vertical scroll position of the given directory
+		* if it is still the directory currently displayed (guards against a
+		* second navigation overtaking the previous one before its contents
+		* were read). Only the active display view is scrolled, from the
+		* history entry saved for that view by {@link #__saveScroll}.
+		* @param targetDir {String} the directory that was just loaded
+		*/
+		__restoreScroll : function (targetDir) {
+			if (!targetDir || !this.__baseDir || this.__baseDir !== targetDir) {
+				return;
+			}
+			if (this.__pathHistoryIndex < 0) {
+				return;
+			}
+			var entry = this.__pathHistory[this.__pathHistoryIndex];
+			if (!entry) {
+				return;
+			}
+			var y = this.__displayType === "list" ? entry.listY : entry.iconY;
+			var scroller = this.__displayType === "list" ?
+				this.__listScroller : this.__iconScroller;
+			if (y && scroller) {
+				scroller.scrollToY(y);
+			}
+		},
+
+		/**
 		* Updates/changes the root. A change of directory is recorded in
 		* the navigation history (the "Back" / "Forward" buttons build on
 		* it) ; calling it with the current directory simply re-reads it.
+		* Each history entry stores the directory path plus the vertical
+		* scroll position of the icon and list views, so going back/forward
+		* recalls where the user was scrolling.
 		* @param newRoot {String} new root
 		*/
 		updateRoot : function (newRoot) {
@@ -2832,9 +2889,11 @@ qx.Class.define("desk.FileBrowser2",
 			if (dir !== this.__baseDir) {
 				// regular navigation : record the visit, dropping any
 				// forward history entries (like a web browser)
+				this.__saveScroll();
 				this.__pathHistory = this.__pathHistory
 					.slice(0, this.__pathHistoryIndex + 1);
-				this.__pathHistory.push(dir);
+				this.__pathHistory.push(
+					{dir : dir, iconY : 0, listY : 0});
 				this.__pathHistoryIndex = this.__pathHistory.length - 1;
 			}
 			this.__reload(dir);
@@ -2845,8 +2904,10 @@ qx.Class.define("desk.FileBrowser2",
 		*/
 		goBack : function () {
 			if (this.__pathHistoryIndex > 0) {
+				this.__saveScroll();
 				this.__pathHistoryIndex--;
-				this.__reload(this.__pathHistory[this.__pathHistoryIndex]);
+				this.__reload(
+					this.__pathHistory[this.__pathHistoryIndex].dir);
 			}
 		},
 
@@ -2855,8 +2916,10 @@ qx.Class.define("desk.FileBrowser2",
 		*/
 		goForward : function () {
 			if (this.__pathHistoryIndex < this.__pathHistory.length - 1) {
+				this.__saveScroll();
 				this.__pathHistoryIndex++;
-				this.__reload(this.__pathHistory[this.__pathHistoryIndex]);
+				this.__reload(
+					this.__pathHistory[this.__pathHistoryIndex].dir);
 			}
 		},
 
@@ -3683,6 +3746,9 @@ qx.Class.define("desk.FileBrowser2",
 				this.__updateListLayout();
 				// drop deleted / moved files from the selection
 				this.__pruneSelection();
+				// restore the saved vertical scroll position of this
+				// directory (recalled when navigating back/forward)
+				this.__restoreScroll(directory);
 			}, this);
 		}
 	}
