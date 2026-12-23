@@ -39,7 +39,7 @@
     "upng-js": "^2.1.0"
   },
   "engines": {
-    "node": ">=8.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "build": "npm run fixCss && npm run buildWorkers && npm run qooxdoo",

@@ -218,7 +218,7 @@ console.log("Finished with result:", res);
 
 | Global Identifier | Library | Usage Example |
 | :--- | :--- | :--- |
-| `THREE` | Three.js (r183) | `new THREE.Vector3(0, 1, 0)`, `new THREE.Mesh(...)` |
+| `THREE` | Three.js (r188) | `new THREE.Vector3(0, 1, 0)`, `new THREE.Mesh(...)` |
 | `_` | Lodash | `_.debounce(fn, 50)`, `_.chunk(arr, 2)` |
 | `async` | Async.js | `async.eachLimit(...)` |
 | `chroma` | Chroma.js | `chroma.scale(['yellow', 'navy']).mode('lch')` |

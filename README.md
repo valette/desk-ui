@@ -1,9 +1,9 @@
 # DESK-UI
 
 [![License: CeCILL-B](https://img.shields.io/badge/License-CeCILL--B-blue.svg)](https://spdx.org/licenses/CeCILL-B.html)
-[![Node: >=8.0.0](https://img.shields.io/badge/node-%3E%3D8.0.0-brightgreen.svg)](https://nodejs.org/)
+[![Node: >=24.0.0](https://img.shields.io/badge/node-%3E%3D24.0.0-brightgreen.svg)](https://nodejs.org/)
 [![Qooxdoo: 7.9](https://img.shields.io/badge/qooxdoo-7.9-orange.svg)](https://qooxdoo.org/)
-[![Three.js: r183](https://img.shields.io/badge/three.js-r183-black.svg)](https://threejs.org/)
+[![Three.js: r188](https://img.shields.io/badge/three.js-r188-black.svg)](https://threejs.org/)
 
 **DESK** (*Desktop Environment for Scientific Knowledge*) is a high-performance web front-end and remote desktop designed for interactive 3D visualization and processing of scientific and medical imaging data (CT, MRI, NIfTI, DICOM, MetaImage, and 3D polygonal surface meshes).
 
@@ -84,7 +84,7 @@ This repository contains the front-end user interface. To run with a live backen
 ## 📦 Quick Start & Build Instructions
 
 ### Prerequisites
-- Node.js (>= 8.0.0, recommended LTS 18+)
+- Node.js (>= 24.0.0)
 - npm
 - git
 

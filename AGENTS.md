@@ -35,4 +35,7 @@
 - Assets & Workers: `npm run fixCss && npm run buildWorkers`
 - API Viewer build: `npx qx-rs compile --app-name=apiviewer`
 
+## Dependency Maintenance
+- When updating `three` (`three.js`) in `package.json`, also update any `three` version mentions in the documentation (`README.md`, `docs/`).
+
 For extensive documentation, see [docs/LLM_GUIDE.md](docs/LLM_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/API.md](docs/API.md).
