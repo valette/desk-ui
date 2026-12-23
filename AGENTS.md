@@ -35,4 +35,4 @@
 - Assets & Workers: `npm run fixCss && npm run buildWorkers`
 - API Viewer build: `npx qx-rs compile --app-name=apiviewer`
 
-For extensive documentation, see [LLM_GUIDE.md](LLM_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/API.md](docs/API.md).
+For extensive documentation, see [docs/LLM_GUIDE.md](docs/LLM_GUIDE.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and [docs/API.md](docs/API.md).

@@ -223,7 +223,7 @@ console.log("Finished with result:", res);
 | `async` | Async.js | `async.eachLimit(...)` |
 | `chroma` | Chroma.js | `chroma.scale(['yellow', 'navy']).mode('lch')` |
 | `d3` | D3.js v7 | D3 scales, selections, axes |
-| `bb` / `c3` | Billboard.js | Charting widgets |
+| `bb` | Billboard.js | Charting widgets |
 | `jstat` | jStat | Statistical computations |
 | `numeric` | Numeric Javascript | Linear algebra and matrix solvers |
 | `randomJS` | Random-js | Random engines and distributions |
