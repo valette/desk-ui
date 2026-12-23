@@ -56,6 +56,7 @@ qx.Class.define("desk.MPR.Volume",
 			e.addType("volumeSlices");
 			e.addType("VolumeViewer");
 			e.addType("file");
+			e.addType("MPRVolume");
 		});
 
 		this.addListener("droprequest", e => {
@@ -69,6 +70,9 @@ qx.Class.define("desk.MPR.Volume",
 					break;
 				case "file":
 					e.addData(type, file);
+					break;
+				case "MPRVolume":
+					e.addData(type, this);
 					break;
 				default :
 					alert ("type "+type+"not supported for drag and drop");

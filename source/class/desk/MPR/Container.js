@@ -911,11 +911,63 @@ qx.Class.define("desk.MPR.Container",
 			} else if (e.supportsType("file")) {
 				if (e.supportsType("VolumeViewer")) {
 					if (this === e.getData("VolumeViewer")) {
+						// the volume comes from this viewer : let the user change
+						// its position in the volume list by drag and drop
+						this.__reorderVolumeFromDrop(e);
 						return;
 					}
 				}
 				this.addVolume(e.getData("file"));
 			}
+		},
+
+		/**
+		 * Reorders the volume list when a volume of this viewer is dropped
+		 * on the volumes list. The volume is inserted before the row whose
+		 * vertical midpoint is below the drop point ; dropping in the empty
+		 * region below the rows appends it at the end of the list.
+		 * @param e {qx.event.type.Drag} drag/drop event
+		 */
+		__reorderVolumeFromDrop : function (e) {
+			if (!e.supportsType("MPRVolume")) return;
+			const volume = e.getData("MPRVolume");
+			if (!volume || !qx.ui.core.Widget.contains(this.__volumes, volume)) return;
+
+			// the drop region is the whole volume-list column (the scroll
+			// container), which extends below the rows
+			const listLocation = this.__volumes.getContentLocation();
+			const scrollLocation = this.__scroll.getContentLocation();
+			if (!listLocation || !scrollLocation) return;
+
+			const x = e.getDocumentLeft();
+			const y = e.getDocumentTop();
+			if (x < listLocation.left || x > listLocation.right) return;
+			if (y < listLocation.top || y > scrollLocation.bottom) return;
+
+			const volumes = this.__volumes.getChildren();
+			let toIndex = volumes.length;
+			if (y <= listLocation.bottom) {
+				for (let index = 0; index < volumes.length; index++) {
+					const location = volumes[index].getContentLocation();
+					if (location && y < location.top + (location.bottom - location.top) / 2) {
+						toIndex = index;
+						break;
+					}
+				}
+			}
+
+			const fromIndex = volumes.indexOf(volume);
+			if (fromIndex < 0) return;
+			// dropping right below itself is a no-op
+			if (toIndex === fromIndex || toIndex === fromIndex + 1) return;
+
+			// toIndex is expressed in the list before removing the dragged
+			// volume : shift it by one when moving it downwards
+			const insertAt = toIndex > fromIndex ? toIndex - 1 : toIndex;
+			this.__volumes.remove(volume);
+			this.__volumes.addAt(volume, insertAt);
+			this.__reorderMeshes();
+			this.render();
 		}
 	}
 });
