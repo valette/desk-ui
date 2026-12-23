@@ -24,7 +24,7 @@
 - `desk.WindowMixin`: Wrapping any composite in a floating window.
 
 ## Available Global Variables (Injected by `desk.core.AddLibs`)
-- `THREE`, `_` (lodash), `async`, `chroma`, `d3`, `bb`/`c3`, `jstat`, `numeric`, `randomJS`, `MHD`.
+- `THREE`, `_` (lodash), `async`, `chroma`, `d3`, `bb`, `jstat`, `numeric`, `randomJS`, `MHD`.
 
 ## Build & Test Commands
 - Dev watch mode (`qx-rs`): `npm run dev` (fallback: `npm run dev:qx`)

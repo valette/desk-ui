@@ -65,7 +65,7 @@
 | 🏗️ [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) | Deep architectural blueprint, component design, data flow diagrams, and memory management rules. |
 | 📑 [**docs/API.md**](docs/API.md) | Exhaustive API reference for all classes, singletons, mixins, properties, methods, and events. |
 | 🤖 [**LLM_GUIDE.md**](LLM_GUIDE.md) | Crucial guidelines, Qooxdoo syntax patterns, and common pitfalls for **LLM Coding Agents** (Claude, Gemini, Cursor, Copilot). |
-| ⚡ [**AGENTS.md**](AGENTS.md) | Compact agent prompt instructions (symlinked to `CLAUDE.md`). |
+| ⚡ [**AGENTS.md**](AGENTS.md) | Compact agent prompt instructions. |
 
 ---
 
