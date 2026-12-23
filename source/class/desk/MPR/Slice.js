@@ -3,6 +3,8 @@
 * @ignore(Uint8Array)
 * @ignore (_.*)
 * @ignore (MHD.parse)
+* @ignore (require)
+* @ignore (fetch)
 * @lint ignoreDeprecated(alert)
 */
 
@@ -12,6 +14,10 @@
 	1 : ZY X
 	2 : XZ Y
 */
+
+// used to decode slice png images without the browser canvas alpha
+// premultiplication (which corrupts scalar bytes packed in the rgba channels)
+const UPNGLib = require('upng-js');
 
 qx.Class.define("desk.MPR.Slice",
 {
@@ -178,7 +184,13 @@ qx.Class.define("desk.MPR.Slice",
 		/**
 		 * fired whenever the image changes
 		 */
-		"changeImage" : "qx.event.type.Event"
+		"changeImage" : "qx.event.type.Event",
+
+		/**
+		 * fired whenever the slice image pixels have been decoded (their
+		 * scalar values become readable through getScalarAtPixel)
+		 */
+		"changeScalarPixels" : "qx.event.type.Event"
 	},
 
 	statics : {
@@ -479,6 +491,14 @@ qx.Class.define("desk.MPR.Slice",
 
 		__ready : false,
 
+		__currentSliceData : null,
+
+		// decoded pixels of the currently displayed slice image (rgba, raw
+		// channel values, no canvas alpha premultiplication) and the in-flight
+		// decode promise, both keyed by the image src
+		__slicePixels : null,
+		__sliceDecodePromise : null,
+
 		__oldGetUserData : null,
 
 		__newGetUserData : function ( key ) {
@@ -519,6 +539,206 @@ qx.Class.define("desk.MPR.Slice",
 		 */
 		getImage : function () {
 			return this.__image;
+		},
+
+		/**
+		 * returns the scalar value displayed at pixel (x, y) of the currently
+		 * displayed slice. The pixel coordinates are in the source image space :
+		 * x is the column, y the row counted from the top.
+		 * Works for all slice sources : local slicer (raw floats), server
+		 * generated png/jpg images and out-of-core images. The decoding mirrors
+		 * the fragment shaders (char/uchar/short/ushort/float byte decoders).
+		 * @param x {Number} pixel column (0-based)
+		 * @param y {Number} pixel row, from the top (0-based)
+		 * @return {Number} scalar value, null if unavailable
+		 */
+		getScalarAtPixel : function (x, y) {
+
+			x = Math.round(x);
+			y = Math.round(y);
+
+			// local slicer : raw float (or RGBA) array
+			if ( this.__opts.slicer ) {
+
+				var data = this.__currentSliceData;
+				if ( !data || !data.data ) return null;
+				if ( x < 0 || y < 0 || x >= data.width || y >= data.height ) return null;
+
+				if ( this.__numberOfScalarComponents == 3 ) {
+					var i = 4 * ( y * data.width + x );
+					return i + 3 < data.data.length ? data.data[ i ] : null;
+				}
+
+				i = y * data.width + x;
+				return i < data.data.length ? data.data[ i ] : null;
+
+			}
+
+			// server generated (or out-of-core) images : decode from the pixels
+			var image = this.getImage();
+			if ( !image || !image.complete || !image.naturalWidth ) return null;
+			if ( this.__scalarMin === undefined || this.__scalarMax === null ) return null;
+
+			var pixels = this.__slicePixels;
+			if ( !pixels || pixels.key !== image.src ) {
+				// pixels not decoded yet : start the asynchronous decode, the
+				// caller can retry when the "changeScalarPixels" event fires
+				this.__ensureSlicePixels();
+				return null;
+			}
+			if ( x < 0 || y < 0 || x >= pixels.width || y >= pixels.height ) return null;
+
+			var p = 4 * ( y * pixels.width + x );
+			var r = pixels.data[ p ],
+				g = pixels.data[ p + 1 ],
+				b = pixels.data[ p + 2 ],
+				a = pixels.data[ p + 3 ];
+
+			if ( this.__numberOfScalarComponents == 3 ) {
+				// multichannel : displayed value is the red channel
+				return r;
+			}
+
+			if ( this.__availableImageFormat == 1 && !this.__opts.ooc ) {
+				// jpg : normalized red channel, mapped through scalar bounds
+				return this.__scalarMin + ( r / 255 ) *
+					( this.__scalarMax - this.__scalarMin );
+			}
+
+			// png (or out-of-core) : scalar bytes packed in the rgba channels,
+			// mirroring FRAGMENTSHADERCHAR/SHORT/USHORT/FLOAT decoders
+			var value;
+			switch ( this.__scalarType ) {
+			case 2:
+			case 15:
+				// char
+				value = r - 256 * ( r >= 128 ? 1 : 0 );
+				break;
+			case 3:
+				// uchar
+				value = r;
+				break;
+			case 4:
+				// short
+				value = r + 256 * a - 65536 * ( a >= 128 ? 1 : 0 );
+				break;
+			case 5:
+				// ushort
+				value = r + 256 * a;
+				break;
+			default:
+				// float : IEEE-754 single precision packed in rgba
+				var sign = a >= 128 ? -1 : 1;
+				var exponent = 2 * ( a % 128 ) + ( b >= 128 ? 1 : 0 ) - 127;
+				var mantissa = ( b % 128 ) * 65536 + g * 256 + r + 8388608;
+				value = sign * mantissa * Math.pow( 2, exponent - 23 );
+			}
+
+			if ( this.__opts.ooc ) {
+				// FRAGMENTSHADERENDOOC : mix(value, rawBytes[0], imageType)
+				value = ( this.__availableImageFormat == 1 ) ? r : value;
+			}
+
+			return value;
+
+		},
+
+		/**
+		 * decodes the current slice image pixels, asynchronously.
+		 * png images are decoded from their raw bytes with upng-js : passing
+		 * them through a canvas would apply the rgba alpha premultiplication,
+		 * corrupting the scalar bytes packed in the channels. jpeg images are
+		 * opaque, so a canvas roundtrip is exact there. The decoded pixels are
+		 * cached (keyed by the image src) and a "changeScalarPixels" event is
+		 * fired when they become readable. Returns the in-flight promise, or a
+		 * resolved promise if the pixels are already available.
+		 * @return {Promise} resolved when the pixels are decoded
+		 */
+		__ensureSlicePixels : function () {
+
+			var image = this.getImage();
+			if ( !image || !image.complete || !image.naturalWidth ) {
+				return Promise.resolve(null);
+			}
+
+			var key = image.src;
+			if ( this.__slicePixels && this.__slicePixels.key === key ) {
+				return Promise.resolve(this.__slicePixels);
+			}
+			var pending = this.__sliceDecodePromise;
+			if ( pending && pending.key === key ) return pending.promise;
+
+			this.__slicePixels = null;
+			var promise = ( this.__availableImageFormat == 1 )
+				? this.__decodeSlicePixelsCanvas( image )
+				: this.__decodeSlicePixelsPng( image );
+			this.__sliceDecodePromise = { key : key, promise : promise };
+			promise.then( () => {
+				if ( this.__sliceDecodePromise &&
+						this.__sliceDecodePromise.key === key ) {
+					this.__sliceDecodePromise = null;
+				}
+				if ( this.__slicePixels && this.__slicePixels.key ===
+						this.getImage().src ) {
+					this.fireEvent( "changeScalarPixels" );
+				}
+			} );
+			return promise;
+
+		},
+
+		/**
+		 * decodes an opaque (jpeg) slice image through a canvas
+		 * @param image {Image} the source image
+		 * @return {Promise} resolved with the decoded pixels
+		 */
+		__decodeSlicePixelsCanvas : function ( image ) {
+
+			var key = image.src;
+			return Promise.resolve().then( () => {
+				if ( image.src !== key ) return null;
+				var canvas = document.createElement( "canvas" );
+				canvas.width = image.naturalWidth;
+				canvas.height = image.naturalHeight;
+				var context = canvas.getContext( "2d" );
+				if ( !context ) return null;
+				context.drawImage( image, 0, 0 );
+				var data = context.getImageData( 0, 0,
+					image.naturalWidth, image.naturalHeight );
+				this.__slicePixels = {
+					key : key,
+					width : image.naturalWidth,
+					height : image.naturalHeight,
+					data : data.data
+				};
+				return this.__slicePixels;
+			} );
+
+		},
+
+		/**
+		 * decodes a png slice image from its raw bytes (upng-js), avoiding
+		 * the canvas alpha premultiplication
+		 * @param image {Image} the source image (only its src is used)
+		 * @return {Promise} resolved with the decoded pixels
+		 */
+		__decodeSlicePixelsPng : function ( image ) {
+
+			var key = image.src;
+			return fetch( key ).then( response => response.arrayBuffer() ).then( buffer => {
+				if ( image.src !== key ) return null;
+				var out = UPNGLib.decode( buffer );
+				var rgba = UPNGLib.toRGBA8( out );
+				if ( !rgba || !rgba.length ) return null;
+				this.__slicePixels = {
+					key : key,
+					width : out.width,
+					height : out.height,
+					data : new Uint8Array( rgba[ 0 ] )
+				};
+				return this.__slicePixels;
+			} ).catch( () => null );
+
 		},
 
 		/**
@@ -1238,6 +1458,7 @@ qx.Class.define("desk.MPR.Slice",
 							this.__waitingForSlicer = false;
 							//that.__texture.image = imageData;
 							var tmp = { data: imgFloatArray, width: imageData.width, height: imageData.height };
+							this.__currentSliceData = tmp;
 							if (typeof this.__opts.postProcessFunction === 'function') {
 								this.__opts.postProcessFunction(tmp, this.__slicer);
 							}

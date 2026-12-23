@@ -138,6 +138,9 @@ qx.Class.define("desk.MPR.Volume",
 		__slices : null,
 		__MPRContainer : null,
 		__labelContainer : null,
+		__coordinatesLabel : null,
+		__lastCrossWorld : null,
+		__lastCrossIjk : null,
 		__hideShowCheckBox : null,
 		__brightnessContrastButton : null,
 		__opacitySlider : null,
@@ -181,10 +184,127 @@ qx.Class.define("desk.MPR.Volume",
 			const label = new qx.ui.basic.Label( baseName );
 			if (this.__options.label) label.setValue(this.__options.label);
 			label.setTextAlign("left");
+			label.setAllowGrowX(true);
 			labelContainer.add(label, {flex : 1});
+			const coordinates = this.__coordinatesLabel = new qx.ui.basic.Label("");
+			coordinates.setTextColor("text");
+			coordinates.setAllowGrowX(true);
+			coordinates.setTextAlign("right");
+			labelContainer.add(coordinates, {flex : 1});
 			return labelContainer;
 
 		},
+
+		/**
+		 * gets the label displaying the cross position (volume indices
+		 * and voxel value) of this volume
+		 * @return {qx.ui.basic.Label} the cross coordinate label
+		 */
+		getCoordinatesLabel : function () {
+			return this.__coordinatesLabel;
+		},
+
+		/**
+		 * updates the cross position display of this volume : the (i, j, k)
+		 * indices of the cross in this volume, plus the voxel value at the cross.
+		 * The display is right-aligned in the volume row.
+		 * @param world {THREE.Vector3} cross position in scene coordinates
+		 */
+		setCrossCoordinates : function (world) {
+
+			const label = this.getCoordinatesLabel();
+			if (!label) return;
+
+			this.__lastCrossWorld = world ? (world.toArray ? world.toArray() : world) : null;
+			this.__lastCrossIjk = null;
+
+			const slice = this.getSlices().find(s => s.getOrientation() === 0);
+			if (!slice || !slice.isReady() || !world) {
+				label.setValue("");
+				label.setToolTipText("");
+				return;
+			}
+
+			const w = this.__lastCrossWorld;
+			const origin = slice.getOrigin(),
+				spacing = slice.getSpacing(),
+				dims = slice.getDimensions();
+
+			const ijk = [0, 1, 2].map(function (i) {
+				let c = Math.round((w[i] - origin[i]) / spacing[i]);
+				return Math.max(0, Math.min(c, dims[i] - 1));
+			});
+			this.__lastCrossIjk = ijk;
+
+			// pixel of the cross in the orientation 0 slice : the rendered
+			// slice rows map directly to the volume y index (verified against
+			// the raw volume data, no flip)
+			const indices = desk.MPR.Slice.indices;
+			const x = ijk[indices.x[0]];
+			const y = ijk[indices.y[0]];
+
+			const tip = "cross indices (i, j, k) : (" + ijk.join(", ") + ")\n"
+				+ "world position : (" + [0, 1, 2].map(i =>
+					w[i].toFixed(2)).join(", ") + ")";
+			label.setToolTipText(tip);
+
+			this.__setCrossLabelText(slice, x, y, ijk);
+
+		},
+
+		/**
+		 * renders the cross coordinate + voxel value text of this volume.
+		 * If the value is not readable yet (slice image still loading), a
+		 * listener waits for the slice to update and refreshes the display.
+		 * @param slice {desk.MPR.Slice} orientation 0 slice
+		 * @param x {Number} cross pixel column
+		 * @param y {Number} cross pixel row
+		 * @param ijk {Array} cross volume indices
+		 */
+		__setCrossLabelText : function (slice, x, y, ijk) {
+
+			const label = this.getCoordinatesLabel();
+			if (!label) return;
+
+			const value = slice.getScalarAtPixel(x, y);
+			const readable = value !== null && value !== undefined && !isNaN(value);
+
+			if (readable) {
+				label.setValue(this.__formatCrossText(ijk, value));
+				return;
+			}
+
+			// image not decoded yet : keep coordinates, refresh when the image
+			// reloads or when the pixels become readable
+			label.setValue("(" + ijk.join(", ") + ") \u2026");
+			const refresh = () => {
+				if ( this.getSlices().find(s => s.getOrientation() === 0) !== slice ||
+						!this.__lastCrossIjk ) {
+					return;
+				}
+				const ix = desk.MPR.Slice.indices;
+				const nx = this.__lastCrossIjk[ix.x[0]];
+				const ny = this.__lastCrossIjk[ix.y[0]];
+				this.__setCrossLabelText(slice, nx, ny, this.__lastCrossIjk);
+			};
+			slice.addListenerOnce("changeImage", refresh, this);
+			slice.addListenerOnce("changeScalarPixels", refresh, this);
+
+		},
+
+		/**
+		 * formats the "(i, j, k)  value" display text
+		 * @param ijk {Array} cross volume indices
+		 * @param value {Number} voxel value
+		 * @return {String} display text
+		 */
+		__formatCrossText : function (ijk, value) {
+			const v = Math.abs(value) >= 100 ? Math.round(value) :
+				Math.round(value * 100) / 100;
+			return "(" + ijk.join(", ") + ")  " + v;
+		},
+
+
 
 		/**
 		 * sets a specific Lookup Table of a loaded volume
@@ -273,8 +393,7 @@ qx.Class.define("desk.MPR.Volume",
 		},
 
 		__applyVisible : function ( visible ) {
-			for ( let slice of this.getSlices() )
-				slice.getUserData("mesh").visible = visible;
+			this.getMeshes().forEach( mesh => { mesh.visible = visible; } );
 			this.__MPRContainer.render();
 		},
 

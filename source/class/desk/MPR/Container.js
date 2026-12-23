@@ -368,7 +368,9 @@ qx.Class.define("desk.MPR.Container",
 		 */
 		__onChangeCrossPosition : function (e) {
 
-			this.setCrossPosition( e.getTarget().getCrossPosition() );
+			const target = e.getTarget();
+			this.setCrossPosition( target.getCrossPosition() );
+			this.__updateVolumesCrossLabels( target );
 
 		},
 
@@ -389,6 +391,25 @@ qx.Class.define("desk.MPR.Container",
 		setCrossPosition : function (pos) {
 
 			this.__viewers.forEach( v => v.setCrossPosition( pos ) );
+
+		},
+
+		/**
+		 * updates the cross position display (indices + voxel value) of all
+		 * volumes in the list
+		 * @param sliceView {desk.MPR.SliceView} viewer used as reference for the
+		 *  cross world position
+		 */
+		__updateVolumesCrossLabels : function ( sliceView ) {
+
+			sliceView = sliceView || this.__viewers[0];
+			if ( !sliceView || !sliceView.getCrossPosition() ) return;
+			const world = sliceView.getCrossFloatPosition();
+			if ( !world ) return;
+			this.__volumes.getChildren().forEach( volume => {
+				if ( typeof volume.setCrossCoordinates === "function" )
+					volume.setCrossCoordinates( world );
+			} );
 
 		},
 
@@ -625,6 +646,9 @@ qx.Class.define("desk.MPR.Container",
 
 			const volume = new desk.MPR.Volume( file, this, options, callback, context);
 			this.__volumes.add(volume);
+			volume.addListener("changeReady", function () {
+				this.__updateVolumesCrossLabels();
+			}, this);
 			this.__addOptionsToVolumeButton( volume );
 			return volume;
 

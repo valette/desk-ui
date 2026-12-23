@@ -35,7 +35,8 @@
     "qx-rs": "^0.1.8",
     "random-js": "2.1.0",
     "socket.io-client": "4.8.4",
-    "three": "0.188.0"
+    "three": "0.188.0",
+    "upng-js": "^2.1.0"
   },
   "engines": {
     "node": ">=8.0.0"

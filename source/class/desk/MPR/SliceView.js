@@ -876,6 +876,9 @@ qx.Class.define("desk.MPR.SliceView",
 		 * @return {THREE.Vector3} xyz coordinates
 		 */
 		getCrossFloatPosition : function () {
+			// race condition : the first slice might not be ready yet, the
+			// spacing/origin are still null (see __initFromFirstSlice)
+			if ( !this.__origin || !this.__spacing ) return null;
 			return new THREE.Vector3().fromArray(this.getCrossPosition().map(
 				function (coord, index) {
 					return this.__origin[index] + coord * this.__spacing[index];
