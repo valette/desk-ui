@@ -3,7 +3,7 @@
   "description": "HTML front-end for visualization (3D objects and medical images)",
   "author": "Sebastien Valette <sebastien.valette@creatis.insa-lyon.fr> (http://www.creatis.insa-lyon.fr/~valette)",
   "license": "CECILL-B",
-  "version": "3.10.1",
+  "version": "4.0.0",
   "repository": {
     "type": "git",
     "url": "git://github.com/valette/desk-ui.git"
@@ -32,7 +32,7 @@
     "numeric": "1.2.6",
     "operative": "0.4.6",
     "papaya-viewer": "1.0.1455",
-    "qx-rs": "^0.1.8",
+    "qx-rs": "^0.1.10",
     "random-js": "2.1.0",
     "socket.io-client": "4.8.4",
     "three": "0.188.0",
@@ -49,8 +49,8 @@
     "clean": "rm -rf compiled && rm -rf qx*",
     "compile": "qx-rs compile --target source && qx-rs compile --target build",
     "compile:qx": "qx compile --target source && qx compile --target build",
-    "deploy": "qx-rs deploy --source-maps --clean --out compiled/dist",
-    "deploy:qx": "qx deploy --source-maps --clean --out compiled/dist",
+    "deploy": "qx-rs deploy --source-maps --save-source-in-map --clean --out compiled/dist",
+    "deploy:qx": "qx deploy --source-maps --save-source-in-map --clean --out compiled/dist",
     "dev": "qx-rs compile --target source --watch",
     "dev:qx": "qx compile --target source --watch",
     "fixCss": "npm run fixBillboard && npm run fixXterm",
