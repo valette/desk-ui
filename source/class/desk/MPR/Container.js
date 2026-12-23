@@ -592,6 +592,9 @@ qx.Class.define("desk.MPR.Container",
 			}
 			this.__gridContainer.setVisibility("visible");
 			this.__applyViewsLayout(this.getViewsLayout());
+			this.render();
+			var custom = this.getCustomContainer();
+			if ( custom && typeof custom.render === "function" ) custom.render();
 			this.fireDataEvent("switchFullScreen", false);
 		},
 
